@@ -1,6 +1,11 @@
 # PQC PDF Lock
 
-A desktop app that adds or removes a password on a PDF, locks it in a PQC vault that's far harder to crack, and lets you sign and fill one in: drop your signature, initials, the date, your name or any text onto the pages. Everything happens on your computer; nothing is uploaded.
+A desktop app that protects PDFs with encryption that quantum computers aren't known to break. Everything happens on your computer; nothing is uploaded.
+
+- **Add or remove a password** on a PDF. It uses AES-256, and the file still opens in any PDF reader.
+- **Lock a PDF in a PQC vault**, far harder to crack than a standard PDF password: every guess at the passphrase takes 512 MB of memory. See [how a vault works](#how-a-vault-works).
+- **Sign & fill**: drop your signature, initials, the date, your name or any text onto the pages.
+- **Suggest a strong passphrase**: six random words, made on your computer.
 
 ![The Sign & fill editor with a signature, date, name, checkmark and initials placed on a contract](docs/editor.png)
 
@@ -69,9 +74,46 @@ A standard PDF password becomes the encryption key through a quick calculation, 
 - **Signing**: open the vault first, sign the PDF it saves, then lock the signed copy in a new vault.
 - **Suggest a strong passphrase** fills in six random words, such as `maple-orbit-velvet-canoe-brisk-lantern`: about 67 bits of randomness. Write them down or keep them in your password manager.
 
-A vault opens only in this app, so for a file you send to someone who doesn't have it, use a standard password. The format is public: [docs/vault-format.md](docs/vault-format.md) describes every byte and has a short Python script that opens a vault without this app.
+A vault opens only in this app. Use one for files you keep, such as tax returns, ID scans and contracts, or for sending to someone who also has PQC PDF Lock. For a file you send to anyone else, use a standard password. The format is public: [docs/vault-format.md](docs/vault-format.md) describes every byte and has a short Python script that opens a vault without this app.
 
 <br clear="right">
+
+### How a vault works
+
+```mermaid
+flowchart LR
+    P["Your passphrase"] --> A["Argon2id<br/>512 MB of memory, 3 passes,<br/>random salt"]
+    A --> E["Encryption key<br/>256 bits"]
+    A --> C["Check key"]
+    D["Your PDF"] --> G["AES-256-GCM<br/>encrypts it and adds a tag"]
+    E --> G
+    C --> H["Check value"]
+    G --> V[".pqcvault file"]
+    H --> V
+```
+
+1. **Your passphrase becomes a key.** Argon2id mixes it with a random salt, working through 512 MB of memory three times. Out come 64 bytes: a 256-bit encryption key and a check key.
+2. **The PDF is encrypted.** AES-256-GCM locks the PDF with the encryption key and adds a tag, a fingerprint of the result that shows whether anything in the file changes later.
+3. **The vault is saved.** The `.pqcvault` file holds a short header (the Argon2id settings, a random salt and nonce, and a check value made with the check key), then the encrypted PDF and its tag. Nothing in it reveals the passphrase or what's in the PDF.
+4. **Opening repeats the work.** Your passphrase goes through Argon2id again to rebuild the same keys. If the check value doesn't match, the passphrase is wrong. If the tag doesn't match, the file was damaged or changed, and the app won't open it.
+
+Every vault gets its own random salt, so no two vaults share a key, even with the same passphrase.
+
+### How strong is a vault?
+
+Someone who steals a vault can only guess passphrases, and every guess means running Argon2id with its 512 MB of memory. A suggested six-word passphrase is one of about 200 billion billion possibilities. Even an attacker making a million guesses a second, which would take thousands of top graphics cards, would need more than 6 million years to try them all.
+
+Quantum computers don't get around this. AES-256 keeps about 128 bits of strength against the best known quantum attack. For guessing passphrases, the best known quantum method (Grover's algorithm) needs roughly the square root of the number of guesses, but every step still has to run Argon2id, with its 512 MB of memory, inside the quantum computer. That's far beyond any machine that exists or is planned.
+
+The passphrase is still the weak point. A vault makes each guess expensive, but it can't make `password123` safe.
+
+### Good to know
+
+- **The PDF you get from a vault has no password.** Delete it once you're done, and keep only the vault.
+- **Nobody can recover a forgotten passphrase**: not this app, not Novarima, not anyone. Write it down or keep it in a password manager.
+- **Keep a backup.** If even one byte of a vault is damaged, the app refuses to open it rather than hand you a corrupted PDF.
+- **What a vault doesn't hide**: its file name, its size (the PDF's size plus 106 bytes), and when it was saved.
+- **What no lock can stop**: malware or a keylogger on the computer where you type the passphrase.
 
 ## Sign & fill
 
