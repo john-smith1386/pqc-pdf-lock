@@ -108,3 +108,9 @@ Both also run under `pytest`. They check password round trips and that signed fi
 | [PyMuPDF](https://github.com/pymupdf/PyMuPDF) | Showing pages and stamping signed fields | AGPL-3.0 or Artifex commercial |
 | [Pillow](https://github.com/python-pillow/Pillow) | Making signature pictures | MIT-CMU |
 | [tkinterdnd2](https://github.com/Eliav2/tkinterdnd2) | Dropping files onto the windows | MIT |
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+The libraries above keep their own licenses. PyMuPDF is AGPL-3.0: if you redistribute the app bundled with PyMuPDF, its terms apply to that bundle.
