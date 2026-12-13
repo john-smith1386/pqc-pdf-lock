@@ -10,7 +10,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-python -c "import pypdf, cryptography, pypdfium2, reportlab, PIL, tkinterdnd2" >nul 2>nul
+python -c "import pypdf, cryptography, argon2, pypdfium2, reportlab, PIL, tkinterdnd2" >nul 2>nul
 if errorlevel 1 (
   echo Installing the libraries PQC PDF Lock needs, one time only...
   python -m pip install --user -r requirements.txt

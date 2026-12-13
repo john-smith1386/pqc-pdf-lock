@@ -17,6 +17,7 @@ except Exception:
     DND_FILES = TkinterDnD = None
 
 APP_NAME = "PQC PDF Lock"
+VAULT_SUFFIX = ".pqcvault"
 
 BG = "#F4F5F9"
 CARD = "#FFFFFF"
@@ -96,7 +97,8 @@ def _discard(path: str) -> None:
 
 
 def suggest_output(src: str, mode: str) -> str:
-    """report.pdf -> report_locked.pdf / report_unlocked.pdf / report_signed.pdf, never overwriting a file."""
+    """report.pdf -> report_locked.pdf / report_unlocked.pdf / report_signed.pdf / report.pqcvault,
+    never overwriting a file."""
     folder, name = os.path.split(os.path.abspath(src))
     stem = os.path.splitext(name)[0]
     strip = ("_signed",) if mode == "sign" else ("_unlocked", "_locked")
@@ -104,11 +106,12 @@ def suggest_output(src: str, mode: str) -> str:
         if stem.lower().endswith(suffix):
             stem = stem[: -len(suffix)]
             break
-    tag = {"lock": "_locked", "unlock": "_unlocked", "sign": "_signed"}[mode]
-    candidate = os.path.join(folder, f"{stem}{tag}.pdf")
+    tag, ext = {"lock": ("_locked", ".pdf"), "unlock": ("_unlocked", ".pdf"), "sign": ("_signed", ".pdf"),
+                "vault": ("", VAULT_SUFFIX)}[mode]
+    candidate = os.path.join(folder, f"{stem}{tag}{ext}")
     n = 2
     while os.path.exists(candidate):
-        candidate = os.path.join(folder, f"{stem}{tag} ({n}).pdf")
+        candidate = os.path.join(folder, f"{stem}{tag} ({n}){ext}")
         n += 1
     return candidate
 

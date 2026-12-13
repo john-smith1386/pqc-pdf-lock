@@ -1,6 +1,6 @@
 # PQC PDF Lock
 
-A desktop app that adds or removes a password on a PDF, and lets you sign and fill one in: drop your signature, initials, the date, your name or any text onto the pages. Everything happens on your computer; nothing is uploaded.
+A desktop app that adds or removes a password on a PDF, locks it in a PQC vault that's far harder to crack, and lets you sign and fill one in: drop your signature, initials, the date, your name or any text onto the pages. Everything happens on your computer; nothing is uploaded.
 
 ![The Sign & fill editor with a signature, date, name, checkmark and initials placed on a contract](docs/editor.png)
 
@@ -28,13 +28,13 @@ PQC stands for post-quantum cryptography: encryption that stays safe once large 
 - Quantum computers threaten public-key encryption, such as RSA and elliptic curves. PQC PDF Lock doesn't use any. Locked PDFs use AES-256 with a key made from your password.
 - Against AES-256, the best known quantum attack only lowers its strength to about 128 bits, which is still far out of reach. NIST defines its highest post-quantum security level as "at least as hard to break as AES-256".
 - It doesn't rely on lattice-based schemes such as ML-KEM, so research on those doesn't affect it.
-- What remains is the password. A short or common password can be guessed by ordinary computers today, quantum or not. Use a long passphrase, such as six or seven random words.
+- What remains is the password. A short or common password can be guessed by ordinary computers today, quantum or not. Use a long passphrase, such as six random words (**Suggest a strong passphrase** makes one). For the files that matter most, use a [PQC vault](#pqc-vault), which makes every guess slow and memory-hungry.
 
 ## Add or remove a password
 
 <img src="docs/main-window.png" alt="The main window adding a password to a PDF" width="380" align="right">
 
-**Add password**: choose a PDF, type the new password twice, then click **Lock PDF**. The locked copy is saved next to the original as `name_locked.pdf`. Encryption is AES-256, and the file still opens in any PDF reader once the password is entered.
+**Add password**: choose a PDF, keep **Standard password** selected, type the new password twice, then click **Lock PDF**. The locked copy is saved next to the original as `name_locked.pdf`. Encryption is AES-256, and the file still opens in any PDF reader once the password is entered. **Suggest a strong passphrase** fills in six random words for you.
 
 **Remove password**: choose a protected PDF, type its current password, then click **Unlock PDF**. The copy is saved as `name_unlocked.pdf`.
 
@@ -45,6 +45,31 @@ The app picks the right tab when you choose a file: protected PDFs open in Remov
 - **Replace the original file instead**: overwrites the original (after asking) instead of saving a copy. Without it, the app never overwrites a file; it picks `name_locked (2).pdf` and so on.
 
 A forgotten password can't be recovered, by this app or by anyone, so keep it somewhere safe.
+
+<br clear="right">
+
+## PQC vault
+
+<img src="docs/vault.png" alt="The Add password tab with PQC vault selected and a suggested six-word passphrase" width="380" align="right">
+
+A PQC vault is the strongest lock in the app. Choose **PQC vault** under **Lock type** on the Add password tab.
+
+A standard PDF password becomes the encryption key through a quick calculation, so anyone with a copy of the file can test guesses very fast on graphics cards, and a weak password falls quickly. A vault turns your passphrase into the key with **Argon2id**, which needs 512 MB of memory for every single guess. On a normal PC that's close to a second per guess, and graphics cards and custom cracking chips lose most of their advantage. The PDF is then encrypted with **AES-256-GCM**, which also detects any change to the file.
+
+| | Standard password | PQC vault |
+| --- | --- | --- |
+| Opens in | Any PDF reader | PQC PDF Lock only |
+| Encryption | AES-256 | AES-256-GCM |
+| Each guess at the password needs | A quick calculation | 512 MB of memory (Argon2id) |
+| Spots changes to the file | No | Yes |
+| Saved as | `name_locked.pdf` | `name.pqcvault` |
+
+- **Opening a vault**: choose the `.pqcvault` file (it opens in Remove password), type its passphrase, then click **Open vault**. The PDF inside is saved as `name_unlocked.pdf`, exactly as it was before it was locked.
+- **Changing the passphrase**: choose the vault, switch to Add password, then type the current passphrase and the new one.
+- **Signing**: open the vault first, sign the PDF it saves, then lock the signed copy in a new vault.
+- **Suggest a strong passphrase** fills in six random words, such as `maple-orbit-velvet-canoe-brisk-lantern`: about 67 bits of randomness. Write them down or keep them in your password manager.
+
+A vault opens only in this app, so for a file you send to someone who doesn't have it, use a standard password. The format is public: [docs/vault-format.md](docs/vault-format.md) describes every byte and has a short Python script that opens a vault without this app.
 
 <br clear="right">
 
@@ -94,19 +119,23 @@ This is an electronic signature: your signature stamped onto the page, like sign
 
 ```
 python tests/test_lock.py
+python tests/test_vault.py
 python tests/test_sign.py
 ```
 
-Both also run under `pytest`. They check password round trips and that signed fields land exactly where they were placed, including on rotated pages and in password-protected PDFs.
+All three also run under `pytest`. They check password and vault round trips, that wrong passphrases and damaged vaults are caught, that the script in the vault format document really opens a vault, and that signed fields land exactly where they were placed, including on rotated pages and in password-protected PDFs.
 
 ## Files
 
 | File | What it is |
 | --- | --- |
 | `pqc_pdf_lock.py` | The main window and the password logic. Start here |
+| `vault.py` | PQC vaults: Argon2id and AES-256-GCM |
+| `passphrase.py` | The word list and the passphrase suggester |
 | `pdf_sign.py` | The Sign & fill editor and the code that stamps fields into the PDF |
 | `signatures.py` | The type / draw / upload signature window, and remembering your signature |
 | `pdf_common.py` | Shared colors, buttons, drag-and-drop and file helpers |
+| `docs/vault-format.md` | The vault file format, byte by byte |
 | `PQC PDF Lock.bat` | Windows launcher; installs requirements on first run |
 | `requirements.txt` | The Python libraries it uses |
 | `LICENSE`, `COMMERCIAL-LICENSE.md` | The license, and how to get a commercial license |
@@ -116,7 +145,8 @@ Both also run under `pytest`. They check password round trips and that signed fi
 | Library | Used for | License |
 | --- | --- | --- |
 | [pypdf](https://github.com/py-pdf/pypdf) | Adding and removing passwords, saving signed copies | BSD-3-Clause |
-| [cryptography](https://github.com/pyca/cryptography) | AES-256 encryption for pypdf | Apache-2.0 or BSD-3-Clause |
+| [cryptography](https://github.com/pyca/cryptography) | AES-256 for pypdf, and AES-256-GCM for vaults | Apache-2.0 or BSD-3-Clause |
+| [argon2-cffi](https://github.com/hynek/argon2-cffi) | Argon2id for vaults | MIT |
 | [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) | Showing the pages (PDFium) | Apache-2.0 or BSD-3-Clause |
 | [ReportLab](https://www.reportlab.com/opensource/) | Drawing the signed fields | BSD |
 | [Pillow](https://github.com/python-pillow/Pillow) | Making signature pictures | MIT-CMU |
