@@ -43,6 +43,7 @@ PQC PDF Lock refuses Argon2 settings outside these limits, so a hostile file can
 - **AES-256-GCM** encrypts and authenticates in one step, so any change to the header or the ciphertext is detected. AES-256 keeps about 128 bits of strength against Grover's algorithm, the best known quantum attack on it.
 - **The check value** tells a wrong passphrase apart from a damaged file. It gives an attacker nothing new: testing a guess still costs one full Argon2id run, the same as trying to decrypt.
 - **The salt and nonce are random for every vault**, so every vault has its own key, even when two use the same passphrase.
+- **Only the passphrase is secret.** The label, settings, salt, nonce, check value and tag can all be public. Neither the passphrase nor the key is ever stored: the key is derived again each time a vault is opened, so a vault opens on any computer with just the file and the passphrase.
 - **No public-key cryptography**, the part quantum computers threaten, and no lattice schemes such as ML-KEM, so research on those doesn't affect vaults.
 
 ## What a vault doesn't hide

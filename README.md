@@ -72,6 +72,7 @@ A standard PDF password becomes the encryption key through a quick calculation, 
 - **Opening a vault**: choose the `.pqcvault` file (it opens in Remove password), type its passphrase, then click **Open vault**. The PDF inside is saved as `name_unlocked.pdf`, exactly as it was before it was locked.
 - **Changing the passphrase**: choose the vault, switch to Add password, then type the current passphrase and the new one.
 - **Signing**: open the vault first, sign the PDF it saves, then lock the signed copy in a new vault.
+- **Sending a vault**: send the file however you like, and tell the person the passphrase a different way. See [sending a vault to someone](#sending-a-vault-to-someone).
 - **Suggest a strong passphrase** fills in six random words, such as `maple-orbit-velvet-canoe-brisk-lantern`: about 67 bits of randomness. Write them down or keep them in your password manager.
 
 A vault opens only in this app. Use one for files you keep, such as tax returns, ID scans and contracts, or for sending to someone who also has PQC PDF Lock. For a file you send to anyone else, use a standard password. The format is public: [docs/vault-format.md](docs/vault-format.md) describes every byte and has a short Python script that opens a vault without this app.
@@ -94,10 +95,51 @@ flowchart LR
 
 1. **Your passphrase becomes a key.** Argon2id mixes it with a random salt, working through 512 MB of memory three times. Out come 64 bytes: a 256-bit encryption key and a check key.
 2. **The PDF is encrypted.** AES-256-GCM locks the PDF with the encryption key and adds a tag, a fingerprint of the result that shows whether anything in the file changes later.
-3. **The vault is saved.** The `.pqcvault` file holds a short header (the Argon2id settings, a random salt and nonce, and a check value made with the check key), then the encrypted PDF and its tag. Nothing in it reveals the passphrase or what's in the PDF.
+3. **The vault is saved.** The `.pqcvault` file holds a short header, then the encrypted PDF and its tag. Nothing in it reveals the passphrase or what's in the PDF. See [what's inside a vault file](#whats-inside-a-vault-file).
 4. **Opening repeats the work.** Your passphrase goes through Argon2id again to rebuild the same keys. If the check value doesn't match, the passphrase is wrong. If the tag doesn't match, the file was damaged or changed, and the app won't open it.
 
-Every vault gets its own random salt, so no two vaults share a key, even with the same passphrase.
+### What's inside a vault file
+
+A vault isn't kept on your computer: the vault *is* the `.pqcvault` file. Think of a combination safe you can post to someone. The safe travels, and the combination stays in your head.
+
+Everything needed to open it travels inside the file:
+
+| Part | What it is | Secret? |
+| --- | --- | --- |
+| Label | The words "PQC PDF Lock vault", so anyone can tell what the file is | No |
+| Settings | How Argon2id was run: 512 MB of memory, 3 passes | No |
+| Salt | 16 random bytes, different in every vault | No |
+| Nonce | 12 more random bytes that AES-GCM needs, also different in every vault | No |
+| Check value | A fingerprint made from your passphrase, used to spot a wrong one | No: it can't be turned back into the passphrase |
+| Encrypted PDF | Your PDF, scrambled with AES-256 | Unreadable without the key |
+| Tag | A seal that breaks if anything in the file changes | No |
+
+**Your passphrase is the only secret, and it isn't stored anywhere**: not in the file, not on your computer, not online. The key isn't stored either. Each time a vault is opened, the key is worked out again from your passphrase and the salt.
+
+### Why that's safe
+
+Anyone who gets hold of the file can read every part except the PDF itself, and none of it helps them:
+
+- **The salt and settings are a recipe, not a key.** They tell an attacker how to test a guess, but every guess still needs a full Argon2id run with 512 MB of memory. The salt also gives every vault its own key, so nobody can work out guesses in advance or attack many vaults at once.
+- **The check value only answers "is this guess right?"** It comes from a one-way calculation, so it can't be run backwards to find the passphrase, and asking it about a guess costs the same full Argon2id run.
+- **The encrypted PDF looks like random bytes.** Without the 256-bit key there's nothing to read. Trying every possible key would take longer than the age of the universe, even with a quantum computer.
+- **The tag stops tampering.** If anyone changes even one byte, the app refuses to open the vault rather than hand you a doctored PDF.
+
+So the only way in is to guess the passphrase, which is why a long one matters. See [how strong a vault is](#how-strong-is-a-vault).
+
+### It opens on any computer
+
+Nothing is tied to the computer that made the vault: no account, no key file, no server and no internet connection. The same passphrase and the same file always give the same key, on any computer with PQC PDF Lock. It works just like a password-protected PDF, which you can email to anyone. A vault is just much harder to crack, and it opens in PQC PDF Lock instead of a PDF reader.
+
+So you can open your vaults on another computer, or after reinstalling Windows, as long as you remember the passphrase. And if you forget it, nothing on your computer can help, because the key was never stored. The tests check that a vault really is self-contained: one of them opens a vault with the short script in [docs/vault-format.md](docs/vault-format.md), which has nothing but the file and the passphrase.
+
+### Sending a vault to someone
+
+1. **Send the `.pqcvault` file** any way you like: email, a USB stick, a shared drive.
+2. **Tell them the passphrase a different way**: a phone call, a text message or in person. Never put it in the same email as the file, or anyone who gets that email has both.
+3. **They open it**: in PQC PDF Lock, they choose the file, type the passphrase and click **Open vault**.
+
+If someone intercepts the email, they get only the file, and without the passphrase they're stuck guessing, at 512 MB of memory per guess. The person you send it to needs PQC PDF Lock, which is free for personal and non-commercial use, or the short script in the vault format document.
 
 ### How strong is a vault?
 
