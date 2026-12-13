@@ -9,7 +9,7 @@ A desktop app that protects PDFs with encryption that quantum computers aren't k
 
 ![The Sign & fill editor with a signature, date, name, checkmark and initials placed on a contract](docs/editor.png)
 
-By [Novarima LLC](https://novarima.com). Free for personal and non-commercial use; [commercial use needs a license](COMMERCIAL-LICENSE.md).
+Free for personal and non-commercial use; [commercial use needs a license](COMMERCIAL-LICENSE.md).
 
 ## Install and run
 
