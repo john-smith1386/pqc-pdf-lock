@@ -1,4 +1,4 @@
-"""Look, widgets and small helpers shared by PDF Lock's windows."""
+"""Look, widgets and small helpers shared by PQC PDF Lock's windows."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ try:  # optional: lets people drop files onto the windows
 except Exception:
     DND_FILES = TkinterDnD = None
 
-APP_NAME = "PDF Lock"
+APP_NAME = "PQC PDF Lock"
 
 BG = "#F4F5F9"
 CARD = "#FFFFFF"
@@ -167,7 +167,16 @@ def data_dir() -> str:
         base = os.path.expanduser("~/Library/Application Support")
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return os.path.join(base, "PDF Lock")
+    path = os.path.join(base, APP_NAME)
+    old = os.path.join(base, "PDF Lock")  # the app's earlier name
+    if not os.path.exists(path) and os.path.isdir(old):
+        try:
+            import shutil
+
+            shutil.copytree(old, path)  # keep a signature remembered before the rename
+        except OSError:
+            pass
+    return path
 
 
 def load_settings() -> dict:

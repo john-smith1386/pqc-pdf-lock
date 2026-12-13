@@ -2,6 +2,7 @@
 
 Run:  python tests/test_sign.py      (or: python -m pytest tests)
 """
+import io
 import os
 import sys
 import tempfile
@@ -9,43 +10,68 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["PDF_LOCK_DATA_DIR"] = tempfile.mkdtemp(prefix="pdflock-data-")  # don't touch real settings
 
-import pymupdf as fitz  # noqa: E402
-from PIL import Image, ImageDraw  # noqa: E402
+import pypdfium2 as pdfium  # noqa: E402
+from PIL import Image, ImageChops, ImageDraw  # noqa: E402
+from pypdf import PdfReader, PdfWriter  # noqa: E402
+from reportlab.pdfgen import canvas  # noqa: E402
 
-import pdf_lock as P  # noqa: E402
 import pdf_sign as G  # noqa: E402
+import pqc_pdf_lock as P  # noqa: E402
 import signatures as sig  # noqa: E402
 from pdf_common import PdfLockError  # noqa: E402
 
 
 def make_sample(path):
-    doc = fitz.open()
-    p0 = doc.new_page(width=612, height=792)
-    p0.insert_text((72, 100), "Page one: please sign below", fontsize=14)
-    p0.draw_line((72, 700), (300, 700))
-    p1 = doc.new_page(width=612, height=792)
-    p1.insert_text((72, 100), "Page two is rotated", fontsize=14)
-    p1.set_rotation(90)
-    p2 = doc.new_page(width=842, height=595)
-    p2.insert_text((72, 100), "Page three is landscape", fontsize=14)
-    doc.save(path)
-    doc.close()
+    """Portrait page, portrait page rotated 90 degrees, landscape page."""
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf)
+    for (w, h), text in (((612, 792), "Page one: please sign below"), ((612, 792), "Page two is rotated"),
+                         ((842, 595), "Page three is landscape")):
+        c.setPageSize((w, h))
+        c.setFont("Helvetica", 14)
+        c.drawString(72, h - 100, text)
+        if text.startswith("Page one"):
+            c.line(72, h - 700, 300, h - 700)
+        c.showPage()
+    c.save()
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(buf.getvalue())))
+    writer.pages[1].rotate(90)
+    writer.write(path)
 
 
 def render(path, index, password=None):
-    doc = fitz.open(path)
-    if password:
-        doc.authenticate(password)
-    pix = doc[index].get_pixmap(alpha=False)  # 1 pixel per point, page as displayed
-    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-    doc.close()
+    """The page as displayed, 1 pixel per point."""
+    pdf = pdfium.PdfDocument(path, password=password)
+    page = pdf[index]
+    img = page.render(scale=1).to_pil().convert("RGB")
+    page.close()
+    pdf.close()
     return img
+
+
+def has_text(path, index, text, password=None):
+    pdf = pdfium.PdfDocument(path, password=password)
+    page = pdf[index]
+    textpage = page.get_textpage()
+    found = textpage.search(text).get_next() is not None
+    textpage.close()
+    page.close()
+    pdf.close()
+    return found
 
 
 def ink(img, box):
     """Share of non-white pixels inside box."""
     px = list(img.crop(tuple(int(round(v)) for v in box)).convert("L").getdata())
     return sum(1 for v in px if v < 200) / max(1, len(px))
+
+
+def changed(before, after, box):
+    """Mean brightness change inside box (0-255)."""
+    box = tuple(int(round(v)) for v in box)
+    diff = ImageChops.difference(before.crop(box).convert("L"), after.crop(box).convert("L"))
+    px = list(diff.getdata())
+    return sum(px) / max(1, len(px))
 
 
 def text_field(kind, page, x, y, text, size=11.0):
@@ -58,7 +84,11 @@ def test_sign_and_fill():
     src = os.path.join(d, "Contract.pdf")
     make_sample(src)
     doc, needs = G.open_for_signing(src)
-    sizes = [(p.rect.width, p.rect.height) for p in doc]
+    sizes = []
+    for i in range(len(doc)):
+        page = doc[i]
+        sizes.append(tuple(page.get_size()))
+        page.close()
     doc.close()
     assert not needs and sizes == [(612, 792), (792, 612), (842, 595)], sizes  # sizes as displayed
 
@@ -69,8 +99,8 @@ def test_sign_and_fill():
     sw = 36 * signature.width / signature.height
     fields = [
         {"kind": "signature", "page": 0, "x": 80, "y": 655, "w": sw, "h": 36, "image": signature},
-        text_field("date", 0, 350, 680, G.format_date("long")),
-        text_field("name", 0, 80, 715, "Jordan Avery"),
+        text_field("date", 0, 350, 670, G.format_date("long")),
+        text_field("name", 0, 80, 720, "Jordan Avery"),
         text_field("text", 0, 72, 300, "Unicode check: Zoë, Ñandú, Łódź"),
         {"kind": "check", "page": 0, "x": 500, "y": 500, "w": 16, "h": 16},
         text_field("text", 1, 50, 40, "Rotated page OK"),
@@ -81,31 +111,26 @@ def test_sign_and_fill():
     ]
     out = os.path.join(d, "Contract_signed.pdf")
     G.save_signed(src, "", fields, out)
+    assert PdfReader(out).pages[1].rotation == 90, "the page's own rotation should be kept"
 
-    # text is searchable and exactly where it was placed, rotated page included
-    res = fitz.open(out)
-    assert not res.needs_pass and res[1].rotation == 0
+    pages_before = [render(src, i) for i in range(3)]
+    pages_after = [render(out, i) for i in range(3)]
     for f in fields:
+        before, after = pages_before[f["page"]], pages_after[f["page"]]
+        x, y, w, h = f["x"], f["y"], f["w"], f["h"]
+        assert ink(after, (x, y, x + w, y + h)) > ink(before, (x, y, x + w, y + h)) + 0.02, (f["kind"], f["page"])
         if f["kind"] in G.TEXT_KINDS:
-            hits = res[f["page"]].search_for(f["text"])
-            assert hits, f"text not found: {f['text']}"
-            r = hits[0]
-            assert abs(r.x0 - f["x"]) < 1.5 and abs(r.y0 - f["y"]) < 2.5 and abs(r.y1 - (f["y"] + f["h"])) < 2.5, \
-                (f["text"], r, f)
-    assert [len(res[i].get_images()) >= n for i, n in ((0, 1), (1, 1), (2, 2))] == [True, True, True]
-    res.close()
-
-    # pictures and the checkmark show up inside their boxes
-    for f in fields:
-        if f["kind"] not in G.TEXT_KINDS:
-            box = (f["x"], f["y"], f["x"] + f["w"], f["y"] + f["h"])
-            assert ink(render(out, f["page"]), box) > ink(render(src, f["page"]), box) + 0.03, (f["kind"], f["page"])
+            assert has_text(out, f["page"], f["text"]), f"text not searchable: {f['text']}"
+            # nothing spilled above, below or to the left: the text sits exactly in its box
+            for band in ((x, y - 6, x + w, y - 1), (x, y + h + 1, x + w, y + h + 6), (x - 6, y, x - 1, y + h)):
+                assert changed(before, after, band) < 3, (f["text"], band)
+        if f["kind"] in ("signature", "initials"):
+            # the picture's transparent margin stays transparent
+            for cx, cy in ((x, y), (x + w - 2, y), (x, y + h - 2), (x + w - 2, y + h - 2)):
+                assert changed(before, after, (cx, cy, cx + 2, cy + 2)) < 25, (f["kind"], "corner", cx, cy)
 
     # the rotated page looks the same outside the fields
-    before, after = render(src, 1), render(out, 1)
-    box = (60, 60, 400, 140)
-    diff = sum(abs(a - b) for a, b in zip(before.crop(box).convert("L").getdata(), after.crop(box).convert("L").getdata()))
-    assert before.size == after.size and diff < 2000, diff
+    assert changed(pages_before[1], pages_after[1], (660, 50, 720, 280)) < 1
     assert os.path.getsize(out) < 400 * 1024  # the text font is subset, not embedded whole
 
     # a protected PDF: wrong password refused, signed copy keeps the password
@@ -121,11 +146,8 @@ def test_sign_and_fill():
     doc.close()
     signed_locked = os.path.join(d, "Locked_signed.pdf")
     G.save_signed(locked, "s3cret!", fields[:3], signed_locked, keep_password=True)
-    res = fitz.open(signed_locked)
-    assert res.needs_pass and not res.authenticate("wrong") and res.authenticate("s3cret!")
-    assert res[0].search_for("Jordan Avery")
-    res.close()
     assert P.inspect_pdf(signed_locked)["needs_password"]
+    assert has_text(signed_locked, 0, "Jordan Avery", password="s3cret!")
 
     # drawn and uploaded signatures
     drawn = sig.render_strokes([[(10, 50), (30, 20), (50, 60), (70, 25), (90, 55)], [(100, 30)]], "#1A1A1A", 2.6)

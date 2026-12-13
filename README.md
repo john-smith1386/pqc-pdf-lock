@@ -1,29 +1,40 @@
-# PDF Lock
+# PQC PDF Lock
 
-A small desktop app that adds or removes a password on a PDF, and lets you sign and fill one in: drop your signature, initials, the date, your name or any text onto the pages. Everything happens on your computer; nothing is uploaded.
+A desktop app that adds or removes a password on a PDF, and lets you sign and fill one in: drop your signature, initials, the date, your name or any text onto the pages. Everything happens on your computer; nothing is uploaded.
 
 ![The Sign & fill editor with a signature, date, name, checkmark and initials placed on a contract](docs/editor.png)
+
+By [Novarima LLC](https://novarima.com). Free for personal and non-commercial use; [commercial use needs a license](COMMERCIAL-LICENSE.md).
 
 ## Install and run
 
 Needs Python 3.9 or newer. Built and tested on Windows 11 with Python 3.12. macOS and Linux should work but haven't been tested.
 
 ```
-git clone https://github.com/john-smith1386/pdf-lock.git
-cd pdf-lock
+git clone https://github.com/john-smith1386/pqc-pdf-lock.git
+cd pqc-pdf-lock
 python -m pip install -r requirements.txt
-python pdf_lock.py
+python pqc_pdf_lock.py
 ```
 
-On Windows you can double-click **PDF Lock.bat** instead: it installs the requirements the first time, then opens the app. Dragging a PDF onto **PDF Lock.bat** opens the app with that file already chosen.
+On Windows you can double-click **PQC PDF Lock.bat** instead: it installs the requirements the first time, then opens the app. Dragging a PDF onto **PQC PDF Lock.bat** opens the app with that file already chosen.
 
 To choose a PDF in the app, drag it from your file manager onto the window, or click the file box.
+
+## Why "PQC"
+
+PQC stands for post-quantum cryptography: encryption that stays safe once large quantum computers exist.
+
+- Quantum computers threaten public-key encryption, such as RSA and elliptic curves. PQC PDF Lock doesn't use any. Locked PDFs use AES-256 with a key made from your password.
+- Against AES-256, the best known quantum attack only lowers its strength to about 128 bits, which is still far out of reach. NIST defines its highest post-quantum security level as "at least as hard to break as AES-256".
+- It doesn't rely on lattice-based schemes such as ML-KEM, so research on those doesn't affect it.
+- What remains is the password. A short or common password can be guessed by ordinary computers today, quantum or not. Use a long passphrase, such as six or seven random words.
 
 ## Add or remove a password
 
 <img src="docs/main-window.png" alt="The main window adding a password to a PDF" width="380" align="right">
 
-**Add password**: choose a PDF, type the new password twice, then click **Lock PDF**. The locked copy is saved next to the original as `name_locked.pdf`. Encryption is AES-256.
+**Add password**: choose a PDF, type the new password twice, then click **Lock PDF**. The locked copy is saved next to the original as `name_locked.pdf`. Encryption is AES-256, and the file still opens in any PDF reader once the password is entered.
 
 **Remove password**: choose a protected PDF, type its current password, then click **Unlock PDF**. The copy is saved as `name_unlocked.pdf`.
 
@@ -75,7 +86,7 @@ You can choose black or blue ink. After that, every Signature field uses it stra
 
 **Saving**: click **Save signed copy**. The original PDF is never changed. The copy (`name_signed.pdf`) has the fields stamped into its pages. If the original had a password, the signed copy keeps the same password. If it didn't, the message after saving offers **Add a password…**, which takes the signed copy straight to the Add password tab.
 
-**Remember on this computer** (on by default) keeps your adopted signature and initials in your user profile (`%APPDATA%\PDF Lock` on Windows) so they're ready next time. Untick it in the signature window to have them removed.
+**Remember on this computer** (on by default) keeps your adopted signature and initials in your user profile (`%APPDATA%\PQC PDF Lock` on Windows) so they're ready next time. Untick it in the signature window to have them removed.
 
 This is an electronic signature: your signature stamped onto the page, like signing a printout. It isn't a certificate-based digital signature with an audit trail, which some legal or regulated documents require.
 
@@ -92,25 +103,27 @@ Both also run under `pytest`. They check password round trips and that signed fi
 
 | File | What it is |
 | --- | --- |
-| `pdf_lock.py` | The main window and the password logic. Start here |
+| `pqc_pdf_lock.py` | The main window and the password logic. Start here |
 | `pdf_sign.py` | The Sign & fill editor and the code that stamps fields into the PDF |
 | `signatures.py` | The type / draw / upload signature window, and remembering your signature |
 | `pdf_common.py` | Shared colors, buttons, drag-and-drop and file helpers |
-| `PDF Lock.bat` | Windows launcher; installs requirements on first run |
+| `PQC PDF Lock.bat` | Windows launcher; installs requirements on first run |
 | `requirements.txt` | The Python libraries it uses |
+| `LICENSE`, `COMMERCIAL-LICENSE.md` | The license, and how to get a commercial license |
 
 ## Built with
 
 | Library | Used for | License |
 | --- | --- | --- |
-| [pypdf](https://github.com/py-pdf/pypdf) | Adding and removing passwords | BSD-3-Clause |
+| [pypdf](https://github.com/py-pdf/pypdf) | Adding and removing passwords, saving signed copies | BSD-3-Clause |
 | [cryptography](https://github.com/pyca/cryptography) | AES-256 encryption for pypdf | Apache-2.0 or BSD-3-Clause |
-| [PyMuPDF](https://github.com/pymupdf/PyMuPDF) | Showing pages and stamping signed fields | AGPL-3.0 or Artifex commercial |
+| [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) | Showing the pages (PDFium) | Apache-2.0 or BSD-3-Clause |
+| [ReportLab](https://www.reportlab.com/opensource/) | Drawing the signed fields | BSD |
 | [Pillow](https://github.com/python-pillow/Pillow) | Making signature pictures | MIT-CMU |
 | [tkinterdnd2](https://github.com/Eliav2/tkinterdnd2) | Dropping files onto the windows | MIT |
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Copyright (c) 2026 Novarima LLC.
 
-The libraries above keep their own licenses. PyMuPDF is AGPL-3.0: if you redistribute the app bundled with PyMuPDF, its terms apply to that bundle.
+Free for personal and non-commercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use needs a separate license from Novarima LLC, which may involve a fee or royalty: visit [novarima.com](https://novarima.com) or email [info@novarima.com](mailto:info@novarima.com). See [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).

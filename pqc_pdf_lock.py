@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""PDF Lock: add or remove a password on a PDF, or sign and fill it in.
+"""PQC PDF Lock: add or remove a password on a PDF, or sign and fill it in.
 
 Everything happens on this computer. No file is uploaded anywhere.
 
-Needs:  pip install -r requirements.txt   (pypdf, cryptography, pymupdf, pillow, tkinterdnd2)
-Run:    python pdf_lock.py              (or double-click "PDF Lock.bat")
-        python pdf_lock.py file.pdf     (opens with that file already chosen)
+Needs:  pip install -r requirements.txt
+Run:    python pqc_pdf_lock.py              (or double-click "PQC PDF Lock.bat")
+        python pqc_pdf_lock.py file.pdf     (opens with that file already chosen)
+
+Copyright (c) 2026 Novarima LLC. Free for personal and non-commercial use under the PolyForm
+Noncommercial License 1.0.0 (see LICENSE); commercial use needs a license from Novarima LLC.
 """
 
 from __future__ import annotations
@@ -669,8 +672,9 @@ class App:
         try:
             import pdf_sign
         except ImportError as e:
-            if e.name in ("pymupdf", "fitz", "PIL"):
-                self.set_status("Signing needs two more libraries. Run: python -m pip install pymupdf pillow", ERROR)
+            if e.name in ("pypdfium2", "reportlab", "PIL"):
+                self.set_status("Signing needs a few more libraries. Run: python -m pip install -r requirements.txt",
+                                ERROR)
                 return
             raise
         try:
@@ -717,7 +721,7 @@ def main():
             import ctypes
 
             ctypes.windll.shcore.SetProcessDpiAwareness(1)  # crisp text on high-DPI screens
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PDFLock.App")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Novarima.PQCPDFLock")
         except Exception:
             pass
     root = make_root()
@@ -725,7 +729,7 @@ def main():
         root.withdraw()
         messagebox.showerror(
             APP_NAME,
-            "PDF Lock needs a few Python libraries. Run this once, then open the app again:\n\n"
+            f"{APP_NAME} needs a few Python libraries. Run this once, then open the app again:\n\n"
             f"python -m pip install -r requirements.txt\n\n(Missing: {MISSING_DEPENDENCY.name})",
         )
         root.destroy()

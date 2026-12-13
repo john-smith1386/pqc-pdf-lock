@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from pypdf import PdfReader, PdfWriter  # noqa: E402
 
-import pdf_lock as P  # noqa: E402
+import pqc_pdf_lock as P  # noqa: E402
 
 
 def make_pdf(path, text="Hello PDF Lock"):

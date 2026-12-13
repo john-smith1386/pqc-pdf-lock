@@ -11,12 +11,13 @@ import os
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
-try:
-    import pymupdf as fitz
-except ImportError:  # PyMuPDF older than 1.24.3
-    import fitz
-
-from PIL import Image, ImageTk
+import pypdfium2 as pdfium  # shows the pages (PDFium, BSD/Apache licensed)
+from PIL import Image, ImageFont, ImageTk
+from pypdf import PdfReader, PdfWriter, Transformation
+from reportlab.lib.utils import ImageReader  # draws the fields that get stamped onto the pages
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen import canvas as rl_canvas
 
 import signatures as sig
 from pdf_common import (
@@ -24,11 +25,6 @@ from pdf_common import (
     FlatButton, PdfLockError, enable_file_drop, get_fonts, open_path, read_file_bytes, reveal_in_folder, shorten,
     suggest_output, ui_scale, write_file_atomic,
 )
-
-try:
-    fitz.TOOLS.mupdf_display_errors(False)  # damaged PDFs: no console noise
-except Exception:
-    pass
 
 LANCZOS = Image.Resampling.LANCZOS
 
@@ -81,13 +77,26 @@ def _find_text_font():
 
 
 TEXT_FONT_PATH, TEXT_FAMILY = _find_text_font()
-_TEXT_FONT = fitz.Font(fontfile=TEXT_FONT_PATH) if TEXT_FONT_PATH else fitz.Font("helv")
-ASCENT, DESCENT = _TEXT_FONT.ascender, _TEXT_FONT.descender
+PDF_FONT = "Helvetica"
+ASCENT, DESCENT = pdfmetrics.getAscentDescent("Helvetica", 1)
+if TEXT_FONT_PATH:
+    try:
+        pdfmetrics.registerFont(TTFont("PQCSignText", TEXT_FONT_PATH))  # embedded as a subset
+        PDF_FONT = "PQCSignText"
+        # The same ascent the on-screen preview (Tk) uses, so stamped text lands where it was shown.
+        _asc, _desc = ImageFont.truetype(TEXT_FONT_PATH, 1000).getmetrics()
+        ASCENT, DESCENT = _asc / 1000, -_desc / 1000
+    except Exception:
+        TEXT_FONT_PATH = None
+
+
+def text_width(text: str, size: float) -> float:
+    return pdfmetrics.stringWidth(text, PDF_FONT, size)
 
 
 def text_box(text: str, size: float) -> tuple[float, float]:
     """Width and height (points) of one line of text at this size."""
-    return max(_TEXT_FONT.text_length(text or " ", fontsize=size), size * 0.6), (ASCENT - DESCENT) * size
+    return max(text_width(text or " ", size), size * 0.6), (ASCENT - DESCENT) * size
 
 
 # --------------------------------------------------------------------------
@@ -95,89 +104,116 @@ def text_box(text: str, size: float) -> tuple[float, float]:
 # --------------------------------------------------------------------------
 
 
+def _open_pdfium(data: bytes, password=None):
+    """A PDFium document, or None when it needs a (different) password."""
+    try:
+        return pdfium.PdfDocument(data, password=password)
+    except pdfium.PdfiumError as e:
+        if "password" in str(e).lower():
+            return None
+        raise PdfLockError("This file couldn't be opened as a PDF. It may be damaged.") from None
+
+
 def open_for_signing(path: str, password: str = ""):
     """Open a PDF for the editor. Returns (document, needs_password)."""
     data = read_file_bytes(path)
-    try:
-        doc = fitz.open(stream=data, filetype="pdf")
-    except Exception:
-        raise PdfLockError("This file couldn't be opened as a PDF. It may be damaged.") from None
-    needs_password = bool(doc.needs_pass)
-    if needs_password and not doc.authenticate(password or ""):
-        doc.close()
-        raise PdfLockError("That password isn't right." if password else
-                           "This PDF is protected. Enter its current password.")
-    if doc.page_count == 0:
+    doc = _open_pdfium(data)
+    needs_password = doc is None
+    if needs_password:
+        doc = _open_pdfium(data, password) if password else None
+        if doc is None:
+            raise PdfLockError("That password isn't right." if password else
+                               "This PDF is protected. Enter its current password.")
+    if len(doc) == 0:
         doc.close()
         raise PdfLockError("This PDF doesn't have any pages.")
+    try:
+        doc.init_forms()  # show filled-in form fields too
+    except Exception:
+        pass
     return doc, needs_password
 
 
-def _stamp(doc, fields) -> None:
-    xrefs = {}
-    by_page = {}
-    for f in fields:
-        by_page.setdefault(f["page"], []).append(f)
-    for index in sorted(by_page):
-        page = doc[index]
-        if page.rotation:
-            page.remove_rotation()  # positions were picked on the page as displayed
-        for f in by_page[index]:
-            rect = fitz.Rect(f["x"], f["y"], f["x"] + f["w"], f["y"] + f["h"])
-            kind = f["kind"]
+def _overlay_pages(pages) -> PdfReader:
+    """One PDF page per (width, height, fields), drawn the way the page is displayed (y grows downward in fields)."""
+    buf = io.BytesIO()
+    c = rl_canvas.Canvas(buf, pageCompression=1)
+    images = {}
+    for width, height, fields in pages:
+        c.setPageSize((width, height))
+        for f in fields:
+            x, top, w, h, kind = f["x"], f["y"], f["w"], f["h"], f["kind"]
             if kind in IMAGE_KINDS:
                 key = id(f["image"])
-                if key in xrefs:  # the same signature on several pages is stored once
-                    page.insert_image(rect, xref=xrefs[key])
-                else:
-                    buf = io.BytesIO()
-                    f["image"].save(buf, format="PNG")
-                    xrefs[key] = page.insert_image(rect, stream=buf.getvalue())
+                if key not in images:  # the same signature on several pages is stored once
+                    images[key] = ImageReader(f["image"])
+                c.drawImage(images[key], x, height - top - h, width=w, height=h, mask="auto")
             elif kind == "check":
-                shape = page.new_shape()
-                shape.draw_polyline([fitz.Point(rect.x0 + a * rect.width, rect.y0 + b * rect.height)
-                                     for a, b in CHECK_POINTS])
-                shape.finish(color=INK_TEXT_RGB, width=max(0.6, rect.width * 0.12), lineCap=1, lineJoin=1,
-                             closePath=False)
-                shape.commit()
+                c.setStrokeColorRGB(*INK_TEXT_RGB)
+                c.setLineWidth(max(0.6, w * 0.12))
+                c.setLineCap(1)
+                c.setLineJoin(1)
+                path = c.beginPath()
+                for i, (a, b) in enumerate(CHECK_POINTS):
+                    (path.lineTo if i else path.moveTo)(x + a * w, height - (top + b * h))
+                c.drawPath(path, stroke=1, fill=0)
             else:
                 text = f["text"].strip()
-                if not text:
-                    continue
-                origin = fitz.Point(rect.x0, rect.y0 + ASCENT * f["size"])
-                if TEXT_FONT_PATH:
-                    page.insert_text(origin, text, fontsize=f["size"], fontname="SignText",
-                                     fontfile=TEXT_FONT_PATH, color=INK_TEXT_RGB)
-                else:
-                    page.insert_text(origin, text, fontsize=f["size"], fontname="helv", color=INK_TEXT_RGB)
-    if TEXT_FONT_PATH:
-        try:
-            doc.subset_fonts()  # embed only the letters used
-        except Exception:
-            pass
+                if text:
+                    c.setFillColorRGB(*INK_TEXT_RGB)
+                    c.setFont(PDF_FONT, f["size"])
+                    c.drawString(x, height - (top + ASCENT * f["size"]), text)
+        c.showPage()
+    c.save()
+    return PdfReader(io.BytesIO(buf.getvalue()))
+
+
+def _display_to_page(rotation: int, box) -> tuple:
+    """Matrix taking points of the page as displayed (rotation applied) into the page's own coordinates."""
+    llx, lly, w, h = float(box.left), float(box.bottom), float(box.width), float(box.height)
+    r = rotation % 360
+    if r == 90:
+        return 0, 1, -1, 0, llx + w, lly
+    if r == 180:
+        return -1, 0, 0, -1, llx + w, lly + h
+    if r == 270:
+        return 0, -1, 1, 0, llx, lly + h
+    return 1, 0, 0, 1, llx, lly
 
 
 def save_signed(src: str, password: str, fields, dst: str, keep_password: bool = False) -> None:
-    """Stamp the fields into a fresh copy of src and save it as dst."""
+    """Stamp the fields into a fresh copy of src and save it as dst. The original file is never changed."""
     try:
-        doc = fitz.open(stream=read_file_bytes(src), filetype="pdf")
+        reader = PdfReader(io.BytesIO(read_file_bytes(src)))
     except PdfLockError:
         raise
     except Exception:
         raise PdfLockError("This file couldn't be opened as a PDF. It may be damaged.") from None
+    if reader.is_encrypted and not reader.decrypt(password or ""):
+        raise PdfLockError("That password isn't right.")
+    writer = PdfWriter(clone_from=reader)
+    by_page = {}
+    for f in fields:
+        by_page.setdefault(f["page"], []).append(f)
+    plans = []
+    for index in sorted(by_page):
+        page = writer.pages[index]
+        rotation, box = page.rotation % 360, page.cropbox
+        size = (float(box.width), float(box.height)) if rotation in (0, 180) else (float(box.height), float(box.width))
+        plans.append((index, rotation, box, size))
+    overlay = _overlay_pages([(w, h, by_page[index]) for index, _r, _b, (w, h) in plans])
+    for (index, rotation, box, _size), stamp in zip(plans, overlay.pages):
+        # The page keeps its own rotation, annotations and form fields; the stamp is turned to match.
+        writer.pages[index].merge_transformed_page(stamp, Transformation(_display_to_page(rotation, box)))
     try:
-        if doc.needs_pass and not doc.authenticate(password or ""):
-            raise PdfLockError("That password isn't right.")
-        _stamp(doc, fields)
-        options = {"garbage": 3, "deflate": True}
-        if keep_password and password:
-            options.update(encryption=fitz.PDF_ENCRYPT_AES_256, owner_pw=password, user_pw=password)
-        else:
-            options.update(encryption=fitz.PDF_ENCRYPT_NONE)
-        data = doc.tobytes(**options)
-    finally:
-        doc.close()
-    write_file_atomic(dst, data)
+        writer.compress_identical_objects(remove_identicals=True, remove_orphans=True)
+    except Exception:
+        pass
+    if keep_password and password:
+        writer.encrypt(user_password=password, owner_password=password, algorithm="AES-256")
+    buf = io.BytesIO()
+    writer.write(buf)
+    write_file_atomic(dst, buf.getvalue())
 
 
 _STORE = None
@@ -204,7 +240,11 @@ class SignEditor:
         self.f = get_fonts(root)
         self.scale = ui_scale(root)
         self.z100 = root.winfo_fpixels("1i") / 72.0  # screen pixels per PDF point at 100%
-        self.page_sizes = [(p.rect.width, p.rect.height) for p in doc]
+        self.page_sizes = []  # as displayed (PDFium applies each page's rotation)
+        for i in range(len(doc)):
+            page = doc[i]
+            self.page_sizes.append(tuple(float(v) for v in page.get_size()))
+            page.close()
         self.fields: list[dict] = []
         self.history: list = []
         self.next_id = 1
@@ -478,8 +518,11 @@ class SignEditor:
         pw, ph = self.page_sizes[i]
         z = min(self.zoom, (30e6 / max(1.0, pw * ph)) ** 0.5)  # cap very large renders
         try:
-            pix = self.doc[i].get_pixmap(matrix=fitz.Matrix(z, z), alpha=False)
-            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            page = self.doc[i]
+            try:
+                img = page.render(scale=z).to_pil().convert("RGB")
+            finally:
+                page.close()
             if z < self.zoom:
                 img = img.resize((max(1, round(w)), max(1, round(h))), LANCZOS)
         except Exception:
@@ -1037,7 +1080,7 @@ class SignEditor:
     # ---- typing into Text, Name and Date fields ----------------------------
 
     def _edit_width(self, f, text):
-        return max(self.px(130), _TEXT_FONT.text_length(text or "", fontsize=f["size"]) * self.zoom + self.px(26))
+        return max(self.px(130), text_width(text or "", f["size"]) * self.zoom + self.px(26))
 
     def start_edit(self, fid, new=False, before=None):
         f = self._field(fid)
@@ -1352,7 +1395,7 @@ class SignEditor:
             if target:
                 self.add_field("image", *target, image=img)
         elif any(p.lower().endswith(".pdf") for p in paths):
-            self.show_message("To sign a different PDF, drop it on the main PDF Lock window.", timeout=6000)
+            self.show_message(f"To sign a different PDF, drop it on the main {APP_NAME} window.", timeout=6000)
 
     # ---- saving & closing --------------------------------------------------
 
