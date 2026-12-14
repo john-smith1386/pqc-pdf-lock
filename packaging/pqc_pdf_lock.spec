@@ -23,7 +23,9 @@ COMPANY = "Novarima LLC"
 COPYRIGHT = "Copyright (c) 2026 Novarima LLC"
 BUNDLE_ID = "com.novarima.pqcpdflock"
 VAULT_UTI = "com.novarima.pqcvault"
-MACOS_MIN = "13.0"  # pypdfium2's Mac wheels need macOS 13; build_macos.sh warns if a bundled library needs more
+# The oldest macOS the Mac apps open on. tkinterdnd2's drag-and-drop library for Apple Silicon (tkdnd 2.10.3)
+# needs macOS 14 (pypdfium2's Mac wheels need 13). build_macos.sh warns if a bundled library needs a newer macOS.
+MACOS_MIN = "14.0"
 
 VERSION = os.environ.get("PQC_VERSION") or "0.0.0"
 HERE = os.path.abspath(SPECPATH)  # noqa: F821  (PyInstaller defines SPECPATH)

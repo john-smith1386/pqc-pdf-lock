@@ -14,7 +14,7 @@ They don't need Python.
 | Mac with Apple Silicon (M1 or later) | `PQC-PDF-Lock-<version>-macOS-AppleSilicon.dmg` |
 | Mac with an Intel processor | `PQC-PDF-Lock-<version>-macOS-Intel.dmg` |
 
-The Mac apps need macOS 13 (Ventura) or newer. To see which Mac you have, choose **Apple menu › About This Mac**:
+The Mac apps need macOS 14 (Sonoma) or newer. To see which Mac you have, choose **Apple menu › About This Mac**:
 "Chip: Apple M…" means Apple Silicon, "Processor: … Intel" means Intel.
 
 The apps aren't signed yet: that takes a paid developer certificate from Apple, and one from a certificate
@@ -41,7 +41,7 @@ is signed, you can [run it from source](#install-and-run) instead.
 3. Open **System Settings › Privacy & Security**, scroll down to the message about PQC PDF Lock, and click
    **Open Anyway**. Confirm with your password or Touch ID. macOS asks only the first time.
 
-On macOS 13 and 14 you can instead Control-click the app in Applications, choose **Open**, then **Open** again.
+On macOS 14 you can instead Control-click the app in Applications, choose **Open**, then **Open** again.
 
 ### Check your download
 

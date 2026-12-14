@@ -8,7 +8,7 @@ starts the finished app to check that everything inside it works.
 | | You get | What's in it |
 |---|---|---|
 | Windows 10 and 11 (64-bit) | `dist\PQC PDF Lock.zip`, about 26 MB | a `PQC PDF Lock` folder with `PQC PDF Lock.exe` and the `_internal` folder it needs |
-| macOS 13 or newer | `dist/PQC PDF Lock.dmg` | `PQC PDF Lock.app`, for the kind of Mac it was built on |
+| macOS 14 or newer | `dist/PQC PDF Lock.dmg` | `PQC PDF Lock.app`, for the kind of Mac it was built on |
 
 **Why a folder on Windows, not one exe.** PyInstaller can also pack everything into a single exe, but that exe
 unpacks itself to a temporary folder every time it starts, and antivirus programs scan the unpacked files each
@@ -47,7 +47,7 @@ It takes about 3 minutes. It:
 ## Build the Mac app
 
 A Mac builds the app for its own kind of processor: an Apple Silicon Mac makes the Apple Silicon app, an Intel
-Mac the Intel one. (GitHub Actions builds both, see below.) You need macOS 13 or newer and Python 3.12 from
+Mac the Intel one. (GitHub Actions builds both, see below.) You need macOS 14 or newer and Python 3.12 from
 [python.org](https://www.python.org/downloads/macos/). Use the python.org installer rather than Homebrew's Python:
 it brings its own Tcl/Tk 8.6, which is what the app is tested with.
 
@@ -60,9 +60,10 @@ without a developer certificate), checks which macOS version the bundled librari
 `dist/PQC PDF Lock.dmg` with the app and a shortcut to the Applications folder. The options are `--version`,
 `--python`, `--fresh`, `--source`, `--skip-tests`, `--skip-selftest` and `--no-dmg`.
 
-The Mac app needs macOS 13 or newer, because the PDF renderer's Mac builds (pypdfium2) do. `LSMinimumSystemVersion`
-in the app's Info.plist says so, so an older Mac shows a clear message instead of crashing. If a library update
-needs a newer macOS, the build prints a warning: raise `MACOS_MIN` in `packaging/pqc_pdf_lock.spec`.
+The Mac apps need macOS 14 (Sonoma) or newer, because tkinterdnd2's drag-and-drop library for Apple Silicon
+(tkdnd 2.10.3) does; both apps use the same setting. `LSMinimumSystemVersion` in each app's Info.plist says so, so
+an older Mac shows a clear message instead of crashing. If a library update needs a newer macOS, the build prints a
+warning: raise `MACOS_MIN` in `packaging/pqc_pdf_lock.spec`.
 
 The app is also set up to:
 

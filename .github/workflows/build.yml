@@ -212,7 +212,7 @@ jobs:
           - **Mac with Apple Silicon** (M1 and later): the `macOS-AppleSilicon.dmg`.
           - **Mac with an Intel processor**: the `macOS-Intel.dmg`.
 
-          The Mac apps need macOS 13 (Ventura) or newer.
+          The Mac apps need macOS 14 (Sonoma) or newer.
 
           These apps aren't signed yet, so Windows and macOS warn the first time you open them. The README's
           Download section explains how to open them anyway. `SHA256SUMS.txt` lists each file's checksum.

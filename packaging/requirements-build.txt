@@ -9,7 +9,9 @@
 #   reportlab 5.1.0:  the newest ReportLab that allows Pillow < 13 (5.1.1 and later need Pillow 13).
 #   Intel Macs:       cryptography 49+ and argon2-cffi-bindings 26+ publish no Intel Mac wheels, so the
 #                     Intel build uses the last versions that do (cryptography 48.0.1, bindings 25.1.0).
-#   pypdfium2 5.15.2: its Mac wheels need macOS 13 or newer, so the Mac apps do too.
+#   pypdfium2 5.15.2: its Mac wheels need macOS 13 or newer.
+#   tkinterdnd2 0.7.0: its drag-and-drop library for Apple Silicon (tkdnd 2.10.3) needs macOS 14 or newer,
+#                      so the Mac apps do too (MACOS_MIN in pqc_pdf_lock.spec).
 
 # The app's libraries (requirements.txt has the ranges the app supports)
 pypdf==6.21.4
