@@ -64,7 +64,7 @@ if [ ! -x "$PY" ]; then
   "$PYTHON" -m venv "$VENV"
 fi
 read -r PYVER ARCH < <("$PY" -c "import platform, sys; print('%d.%d.%d' % sys.version_info[:3], platform.machine())")
-echo "  Build venv: Python $PYVER on $ARCH"
+echo "  Build venv: Python $PYVER on $ARCH (bash $BASH_VERSION)"
 case "$PYVER" in 3.12.*) ;; *) warn "the pinned libraries are tested with Python 3.12, not $PYVER" ;; esac
 
 step "Installing the pinned libraries (packaging/requirements-build.txt)"
@@ -88,7 +88,10 @@ step "Checking the app's signature"
 codesign --verify --deep --strict --verbose=2 "$APP"
 
 step "Checking which macOS the bundled code needs"
-read -r NEEDED NEEDED_BY < <("$PY" - "$APP" <<'EOF'
+# The check goes into a file first: macOS's own bash (3.2) fails on a here-document inside <( ).
+MIN_MACOS_PY="$WORK/min_macos.py"
+mkdir -p "$WORK"
+cat > "$MIN_MACOS_PY" <<'EOF'
 import os
 import sys
 
@@ -122,7 +125,7 @@ for folder, _dirs, files in os.walk(app):
                     worst, where = version, os.path.relpath(path, app).replace(" ", "_")
 print("%d.%d %s" % (worst + (where,)))
 EOF
-)
+read -r NEEDED NEEDED_BY < <("$PY" "$MIN_MACOS_PY" "$APP")
 DECLARED="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist")"
 echo "  Needs macOS $NEEDED (highest: $NEEDED_BY); Info.plist says $DECLARED"
 if [ "$(printf '%s\n%s\n' "$NEEDED" "$DECLARED" | sort -t. -k1,1n -k2,2n | tail -1)" != "$DECLARED" ]; then
