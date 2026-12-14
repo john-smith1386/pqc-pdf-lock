@@ -79,6 +79,11 @@ def text_field(kind, page, x, y, text, size=11.0):
     return {"kind": kind, "page": page, "x": x, "y": y, "w": w, "h": h, "text": text, "size": size}
 
 
+def wide_margin(picture):
+    """The picture with a transparent margin a fifth as wide as it is tall, on each side."""
+    return sig.trim(picture, pad=round(picture.height * 0.2))
+
+
 def test_sign_and_fill():
     d = tempfile.mkdtemp(prefix="pdflock-sign-")
     src = os.path.join(d, "Contract.pdf")
@@ -93,8 +98,11 @@ def test_sign_and_fill():
     assert not needs and sizes == [(612, 792), (792, 612), (842, 595)], sizes  # sizes as displayed
 
     style = sig.find_styles()[0]
-    signature = sig.render_typed("Jordan Avery", style["path"], "#1C3F94")
-    initials = sig.render_typed("JA", style["path"], "#1C3F94")
+    # The app's margin is only about 1 pt at these sizes, and some handwriting fonts (Brush Script, Freestyle
+    # Script, and Snell Roundhand, the first one on a Mac) reach right into it. A wider margin keeps the
+    # 2 pt corner checks below on transparent pixels, whatever font comes first.
+    signature = wide_margin(sig.render_typed("Jordan Avery", style["path"], "#1C3F94"))
+    initials = wide_margin(sig.render_typed("JA", style["path"], "#1C3F94"))
     stamp = Image.new("RGBA", (300, 200), (200, 30, 30, 255))
     sw = 36 * signature.width / signature.height
     fields = [
