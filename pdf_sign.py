@@ -20,11 +20,13 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas as rl_canvas
 
 import signatures as sig
+import widgets as W
 from pdf_common import (
     ACCENT, ACCENT_SOFT, APP_NAME, BG, BORDER, CANVAS_BG, CARD, ERROR, FIELD_BG, MUTED, SUCCESS, TEXT,
-    FlatButton, PdfLockError, enable_file_drop, get_fonts, open_path, read_file_bytes, reveal_in_folder, shorten,
-    suggest_output, ui_scale, write_file_atomic,
+    PdfLockError, enable_file_drop, get_fonts, match_title_bar, open_path, read_file_bytes, reveal_in_folder,
+    shorten, suggest_output, ui_scale, write_file_atomic,
 )
+from widgets import FlatButton
 
 LANCZOS = Image.Resampling.LANCZOS
 
@@ -206,7 +208,7 @@ def save_signed(src: str, password: str, fields, dst: str, keep_password: bool =
         # The page keeps its own rotation, annotations and form fields; the stamp is turned to match.
         writer.pages[index].merge_transformed_page(stamp, Transformation(_display_to_page(rotation, box)))
     try:
-        writer.compress_identical_objects(remove_identicals=True, remove_orphans=True)
+        writer.compress_identical_objects()  # removes duplicates and orphans (both on by default)
     except Exception:
         pass
     if keep_password and password:
@@ -274,6 +276,7 @@ class SignEditor:
         win.protocol("WM_DELETE_WINDOW", self.close)
         self._build()
         self._bind_keys()
+        match_title_bar(win, CARD)  # the toolbar under it is white too
         enable_file_drop(win, self._on_files_dropped)
         self._refresh_sidebar()
         win.after(250, lambda: self.layout or self._first_layout())
@@ -300,7 +303,8 @@ class SignEditor:
 
         mid = tk.Frame(top, bg=CARD)
         mid.grid(row=0, column=1)
-        self.undo_btn = FlatButton(mid, "⟲  Undo", self.undo, kind="toolbar", font=f.body, padx=S(10), pady=S(4))
+        self.undo_btn = FlatButton(mid, "Undo", self.undo, kind="toolbar", font=f.body, padx=S(10), pady=S(4),
+                                   icon="undo")
         self.undo_btn.pack(side="left", padx=(0, S(10)))
         self.undo_btn.set_enabled(False)
         tk.Frame(mid, bg=BORDER, width=1, height=S(22)).pack(side="left", padx=S(6))
@@ -345,9 +349,9 @@ class SignEditor:
         c = self.canvas = tk.Canvas(view, bg=CANVAS_BG, highlightthickness=0, bd=0, takefocus=1,
                                     xscrollincrement=S(20), yscrollincrement=S(20))
         c.grid(row=0, column=0, sticky="nsew")
-        self.vbar = tk.Scrollbar(view, orient="vertical", command=c.yview)
+        self.vbar = W.ScrollBar(view, command=c.yview)
         self.vbar.grid(row=0, column=1, sticky="ns")
-        self.hbar = tk.Scrollbar(view, orient="horizontal", command=c.xview)
+        self.hbar = W.ScrollBar(view, command=c.xview, orient="horizontal")
         self.hbar.grid(row=1, column=0, sticky="ew")
         self.hbar.grid_remove()
         c.configure(yscrollcommand=self._yscroll, xscrollcommand=self._xscroll)
@@ -373,13 +377,14 @@ class SignEditor:
             head = tk.Frame(side, bg=CARD)
             head.pack(fill="x", padx=S(16), pady=(S(12), S(4)))
             tk.Label(head, text=title, font=f.tiny_bold, bg=CARD, fg=MUTED).pack(side="left")
-            link = tk.Label(head, text="Change", font=f.small_link, bg=CARD, fg=ACCENT, cursor="hand2")
+            link = FlatButton(head, "Change", lambda k=kind: self.change_adopted(k), kind="link", font=f.small_bold,
+                              padx=S(6), pady=S(1))
             link.pack(side="right")
-            link.bind("<Button-1>", lambda e, k=kind: self.change_adopted(k))
-            box = tk.Frame(side, bg=FIELD_BG, highlightthickness=1, highlightbackground=BORDER, height=S(54))
+            box = W.RoundBox(side, fill=FIELD_BG, border=BORDER, radius=S(8), height=S(54))
             box.pack(fill="x", padx=S(16))
-            box.pack_propagate(False)
-            label = tk.Label(box, bg=FIELD_BG, fg=MUTED, font=f.small)
+            inner = box.body(S(3), S(3))
+            box.pack_propagate(False)  # keeps its height whatever the picture's
+            label = tk.Label(inner, bg=FIELD_BG, fg=MUTED, font=f.small)
             label.pack(expand=True)
             self.adopted_labels[kind] = (label, link)
         tk.Label(side, text="Double-click a field to edit it. Delete removes the selected field. Ctrl+Z undoes.",
@@ -390,7 +395,8 @@ class SignEditor:
         """Small drawn icon: crisper than symbol-font glyphs at this size."""
         S, k = self.px, KINDS[kind]
         w, h, col = S(30), S(24), k["color"]
-        c = tk.Canvas(parent, width=w, height=h, bg=k["tint"], highlightthickness=0, cursor="fleur")
+        c = tk.Canvas(parent, width=w, height=h, bg=parent.cget("bg"), highlightthickness=0, cursor="fleur")
+        c.create_image(0, 0, anchor="nw", image=W.rounded_image(c, w, h, S(6), k["tint"]))  # a rounded tile
         if kind == "signature":  # a scribble on a line
             c.create_line(S(6), S(15), S(9), S(7), S(12), S(15), S(15), S(8), S(18), S(14), S(21), S(9), S(24), S(13),
                           fill=col, width=max(1, S(1.6)), smooth=True, capstyle="round", joinstyle="round")
@@ -408,22 +414,21 @@ class SignEditor:
 
     def _palette_item(self, parent, kind):
         S, k = self.px, KINDS[kind]
-        item = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=BORDER, cursor="fleur")
-        icon = self._palette_icon(item, kind)
-        icon.pack(side="left", padx=(S(6), S(10)), pady=S(5))
-        label = tk.Label(item, text=k["label"], font=self.f.body, bg=CARD, fg=TEXT, anchor="w", cursor="fleur")
+        item = W.RoundBox(parent, fill=CARD, border=BORDER, radius=S(8), cursor="fleur")
+        inner = item.body(S(6), S(5))
+        icon = self._palette_icon(inner, kind)
+        icon.pack(side="left", padx=(0, S(10)))
+        label = tk.Label(inner, text=k["label"], font=self.f.body, bg=CARD, fg=TEXT, anchor="w", cursor="fleur")
         label.pack(side="left", fill="x", expand=True)
 
         def paint(hover):
-            item.config(bg="#F6F7FC" if hover else CARD, highlightbackground="#C7CCF9" if hover else BORDER)
-            label.config(bg="#F6F7FC" if hover else CARD)
+            item.set_style(fill="#F6F7FC" if hover else CARD, border="#C7CCF9" if hover else BORDER)
 
-        for w in (item, icon, label):
-            w.bind("<ButtonPress-1>", lambda e, kd=kind: self._palette_press(kd, e))
-            w.bind("<B1-Motion>", self._palette_motion)
-            w.bind("<ButtonRelease-1>", self._palette_release)
-            w.bind("<Enter>", lambda e: paint(True))
-            w.bind("<Leave>", lambda e: paint(False))
+        W.bind_tree(item, "<ButtonPress-1>", lambda e, kd=kind: self._palette_press(kd, e))
+        W.bind_tree(item, "<B1-Motion>", self._palette_motion)
+        W.bind_tree(item, "<ButtonRelease-1>", self._palette_release)
+        W.bind_tree(item, "<Enter>", lambda e: paint(True))
+        W.bind_tree(item, "<Leave>", lambda e: paint(False))
         item.kind = kind
         return item
 

@@ -1,0 +1,225 @@
+# Builds PQC PDF Lock for Windows (x64) and macOS (Apple Silicon and Intel), runs the tests and each built
+# app's self-test, and uploads the downloads as workflow artifacts. When a version tag like v1.2.0 is pushed,
+# it also makes a draft GitHub release with the files attached, to check and publish by hand.
+# The same scripts build locally: see docs/building.md.
+
+name: Build apps
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]  # path filters don't apply to tags: every version tag builds
+    paths:
+      - "*.py"
+      - "requirements.txt"
+      - "tests/**"
+      - "packaging/**"
+      - ".github/workflows/build.yml"
+  pull_request:
+    paths:
+      - "*.py"
+      - "requirements.txt"
+      - "tests/**"
+      - "packaging/**"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:  # the "Run workflow" button on the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  PYTHON_VERSION: "3.12.10"  # the last 3.12 with python.org installers, which setup-python uses on macOS
+
+jobs:
+  windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Work out the version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Version tags look like v1.2.0 (got $GITHUB_REF_NAME)"
+              exit 1
+            fi
+            label="$version"
+          else
+            version="0.0.0"
+            label="dev-${GITHUB_SHA:0:7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+
+      - name: Build, test and self-test the app
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./packaging/build_windows.ps1 -Version $env:VERSION -Python (Join-Path $env:pythonLocation "python.exe")
+
+      - name: Name the download
+        id: file
+        shell: bash
+        env:
+          LABEL: ${{ steps.version.outputs.label }}
+        run: |
+          mkdir -p upload
+          file="upload/PQC-PDF-Lock-$LABEL-Windows-x64.zip"
+          cp "dist/PQC PDF Lock.zip" "$file"
+          echo "path=$file" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.file.outputs.path }}
+          archive: false  # upload the .zip as it is, not zipped again
+          if-no-files-found: error
+
+      - name: Keep the self-test report and screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: selftest-Windows-x64
+          path: build/selftest-*
+          if-no-files-found: ignore
+          retention-days: 14
+
+  macos:
+    name: macOS (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple Silicon
+            runner: macos-15
+            suffix: macOS-AppleSilicon
+          - name: Intel
+            runner: macos-15-intel  # GitHub's Intel Macs; it plans to retire them in 2027 (try macos-26-intel)
+            suffix: macOS-Intel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Work out the version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Version tags look like v1.2.0 (got $GITHUB_REF_NAME)"
+              exit 1
+            fi
+            label="$version"
+          else
+            version="0.0.0"
+            label="dev-${GITHUB_SHA:0:7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+
+      - name: Build, test and self-test the app
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash packaging/build_macos.sh --version "$VERSION" --python "$pythonLocation/bin/python3"
+
+      - name: Name the download
+        id: file
+        env:
+          LABEL: ${{ steps.version.outputs.label }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          mkdir -p upload
+          file="upload/PQC-PDF-Lock-$LABEL-$SUFFIX.dmg"
+          cp "dist/PQC PDF Lock.dmg" "$file"
+          echo "path=$file" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.file.outputs.path }}
+          archive: false  # upload the .dmg as it is, not zipped
+          if-no-files-found: error
+
+      - name: Keep the self-test report and screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: selftest-${{ matrix.suffix }}
+          path: build/selftest-*
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release:
+    name: Draft a GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write  # only this job can write, and only to make the draft release
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: PQC-PDF-Lock-*
+          path: downloads
+          merge-multiple: true
+          skip-decompress: true  # keep the Windows .zip as a .zip; don't unpack it
+
+      - name: Collect the files and their checksums
+        run: |
+          mkdir -p release
+          find downloads -type f -name 'PQC-PDF-Lock-*' -exec mv {} release/ \;
+          ls -la release
+          for kind in Windows-x64.zip macOS-AppleSilicon.dmg macOS-Intel.dmg; do
+            if ! ls release/*-"$kind" > /dev/null 2>&1; then
+              echo "::error::No *-$kind among the downloads"
+              exit 1
+            fi
+          done
+          cd release
+          sha256sum PQC-PDF-Lock-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          Downloads:
+
+          - **Windows** (10 and 11, 64-bit): the `Windows-x64.zip`. Unzip it, then open `PQC PDF Lock.exe` in the folder.
+          - **Mac with Apple Silicon** (M1 and later): the `macOS-AppleSilicon.dmg`.
+          - **Mac with an Intel processor**: the `macOS-Intel.dmg`.
+
+          The Mac apps need macOS 13 (Ventura) or newer.
+
+          These apps aren't signed yet, so Windows and macOS warn the first time you open them. The README's
+          Download section explains how to open them anyway. `SHA256SUMS.txt` lists each file's checksum.
+          EOF
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --verify-tag \
+            --title "PQC PDF Lock ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md

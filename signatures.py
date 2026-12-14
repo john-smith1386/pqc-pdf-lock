@@ -11,10 +11,12 @@ from tkinter import filedialog, messagebox
 
 from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFont, ImageOps, ImageTk
 
+import widgets as W
 from pdf_common import (
-    ACCENT, APP_NAME, BG, BORDER, CARD, FIELD_BG, MUTED, SEG_BG, TEXT, FlatButton, PdfLockError, data_dir,
-    enable_file_drop, get_fonts, load_settings, save_settings, ui_scale,
+    ACCENT, ACCENT_SOFT, APP_NAME, BG, BORDER, CARD, FIELD_BG, MUTED, TEXT, PdfLockError, data_dir,
+    enable_file_drop, get_fonts, load_settings, match_title_bar, save_settings, ui_scale,
 )
+from widgets import FlatButton
 
 LANCZOS = Image.Resampling.LANCZOS
 INKS = (("Black", "#1A1A1A"), ("Blue", "#1C3F94"))
@@ -321,18 +323,13 @@ class AdoptDialog:
                             "field you place.",
                  font=self.f.small, bg=BG, fg=MUTED, wraplength=self.W, justify="left").pack(anchor="w", pady=(S(2), S(14)))
 
-        seg = tk.Frame(body, bg=SEG_BG, padx=S(3), pady=S(3))
-        seg.pack(fill="x")
-        seg.columnconfigure((0, 1, 2), weight=1, uniform="seg")
-        self.tabs = {}
-        for i, (method, label) in enumerate((("type", "Type"), ("draw", "Draw"), ("upload", "Upload"))):
-            tab = tk.Label(seg, text=label, font=self.f.label, pady=S(6), cursor="hand2")
-            tab.grid(row=0, column=i, sticky="ew")
-            tab.bind("<Button-1>", lambda e, m=method: self.set_method(m))
-            self.tabs[method] = tab
+        self.tabs = W.Segmented(body, (("type", "Type", None), ("draw", "Draw", None), ("upload", "Upload", None)),
+                                self.set_method, width=self.W, font=self.f.label, height=S(38))
+        self.tabs.pack(anchor="w")
 
-        card = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=BORDER, padx=S(18), pady=S(16))
-        card.pack(fill="x", pady=(S(12), 0))
+        box = W.RoundBox(body, fill=CARD, border=BORDER, radius=S(14))
+        box.pack(fill="x", pady=(S(12), 0))
+        card = box.body(padx=S(18), pady=S(16))
         self.holder = tk.Frame(card, bg=CARD)
         self.holder.pack(fill="both", expand=True)
         self.holder.columnconfigure(0, weight=1)
@@ -355,9 +352,7 @@ class AdoptDialog:
         bottom = tk.Frame(body, bg=BG)
         bottom.pack(fill="x", pady=(S(14), 0))
         self.remember = tk.BooleanVar(value=store.remember)
-        tk.Checkbutton(bottom, text="Remember on this computer", variable=self.remember, font=self.f.small,
-                       bg=BG, fg=TEXT, activebackground=BG, selectcolor=CARD, highlightthickness=0, bd=0,
-                       cursor="hand2").pack(side="left")
+        W.Switch(bottom, "Remember on this computer", self.remember, font=self.f.small).pack(side="left")
         self.adopt_btn = FlatButton(bottom, "Adopt and sign", self.adopt, kind="primary", font=self.f.body_bold,
                                     padx=S(16), pady=S(7))
         self.adopt_btn.pack(side="right")
@@ -367,6 +362,7 @@ class AdoptDialog:
         top.bind("<Escape>", lambda e: self.cancel())
         top.bind("<Return>", lambda e: self.adopt())
         top.protocol("WM_DELETE_WINDOW", self.cancel)
+        match_title_bar(top, BG)
         self.set_method(self.method)
         self._update_previews()
         self._center(parent)
@@ -395,12 +391,8 @@ class AdoptDialog:
     # ---- tabs ------------------------------------------------------------
 
     def _entry(self, parent, var):
-        S = self.px
-        box = tk.Frame(parent, bg=FIELD_BG, highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT)
-        entry = tk.Entry(box, textvariable=var, font=self.f.entry, relief="flat", bd=0, bg=FIELD_BG, fg=TEXT,
-                         insertbackground=TEXT, highlightthickness=0)
-        entry.pack(fill="x", padx=S(10), pady=S(7))
-        return box, entry
+        box = W.InputBox(parent, var, font=self.f.entry)
+        return box, box.entry
 
     def _build_type(self, parent):
         S = self.px
@@ -420,26 +412,34 @@ class AdoptDialog:
         self.card_w, self.card_h = (self.W - S(48)) // 2, S(66)
         self.cards = []
         for i in range(len(self.styles)):
-            card = tk.Frame(grid, bg="white", highlightthickness=2, highlightbackground="#E4E7EE", cursor="hand2",
-                            width=self.card_w, height=self.card_h)
+            card = W.RoundBox(grid, fill="white", border=BORDER, radius=S(10), width=self.card_w,
+                              height=self.card_h, cursor="hand2")
             card.grid(row=i // 2, column=i % 2, sticky="ew", pady=S(4),
                       padx=(0, S(5)) if i % 2 == 0 else (S(5), 0))
-            card.pack_propagate(False)
-            label = tk.Label(card, bg="white", cursor="hand2")
-            label.pack(expand=True)
+            label = tk.Label(card, bg="white", cursor="hand2", bd=0)
+            spot = card.create_window(self.card_w // 2, self.card_h // 2, window=label)
+            card.bind("<Configure>", lambda e, c=card, k=spot: c.coords(k, e.width // 2, e.height // 2), add="+")
             for w in (card, label):
                 w.bind("<Button-1>", lambda e, k=i: self.set_style(k))
             self.cards.append((card, label))
         return page
 
+    def _paint_cards(self):
+        thin, thick = max(1, round(self.scale)), max(2, round(2 * self.scale))
+        for i, (card, _label) in enumerate(self.cards):
+            on = i == self.style_i
+            card.set_style(border=ACCENT if on else BORDER, border_width=thick if on else thin)
+
     def _build_draw(self, parent):
         S = self.px
         page = tk.Frame(parent, bg=CARD)
-        pad = self.pad = tk.Canvas(page, width=self.W - S(38), height=S(180), bg="white", highlightthickness=1,
-                                   highlightbackground=BORDER, cursor="pencil")
+        frame = W.RoundBox(page, fill="white", border=BORDER, radius=S(10))
+        pad = self.pad = tk.Canvas(frame.body(S(3), S(3)), width=self.W - S(44), height=S(174), bg="white",
+                                   highlightthickness=0, cursor="pencil")
         row = tk.Frame(page, bg=CARD)
         row.pack(side="bottom", fill="x", pady=(S(8), 0))
-        pad.pack(fill="both", expand=True)  # as tall as the Type tab
+        frame.pack(fill="both", expand=True)  # as tall as the Type tab
+        pad.pack(fill="both", expand=True)
         self.pad_line = pad.create_line(0, 0, 1, 1, fill="#D3D7E0")
         self.pad_x = pad.create_text(0, 0, text="×", font=(self.f.family, 13), fill="#9AA0AE", anchor="s")
         self.pad_hint = pad.create_text(0, 0, fill="#A3A9B7", font=self.f.body,
@@ -448,22 +448,19 @@ class AdoptDialog:
         pad.bind("<ButtonPress-1>", self._pen_down)
         pad.bind("<B1-Motion>", self._pen_move)
         tk.Label(row, text="Draw it the way you sign on paper.", font=self.f.small, bg=CARD, fg=MUTED).pack(side="left")
-        clear = tk.Label(row, text="Clear", font=self.f.small_link, bg=CARD, fg=ACCENT, cursor="hand2")
-        clear.pack(side="right")
-        clear.bind("<Button-1>", lambda e: self.clear_pad())
+        FlatButton(row, "Clear", self.clear_pad, kind="link", font=self.f.small_bold, padx=S(8),
+                   pady=S(2)).pack(side="right")
         return page
 
     def _build_upload(self, parent):
         S = self.px
         page = tk.Frame(parent, bg=CARD)
         self.zone_w, self.zone_h = self.W - S(38), S(180)
-        self.zone = tk.Canvas(page, width=self.zone_w, height=self.zone_h, bg=FIELD_BG, highlightthickness=0,
+        self.zone = tk.Canvas(page, width=self.zone_w, height=self.zone_h, bg=CARD, highlightthickness=0,
                               cursor="hand2")
         self.remove_bg = tk.BooleanVar(value=True)
-        tk.Checkbutton(page, text="Make a white background transparent", variable=self.remove_bg,
-                       command=self._process_upload, font=self.f.small, bg=CARD, fg=TEXT, activebackground=CARD,
-                       selectcolor=CARD, highlightthickness=0, bd=0,
-                       cursor="hand2").pack(side="bottom", anchor="w", pady=(S(8), 0))
+        W.Switch(page, "Make a white background transparent", self.remove_bg, command=self._process_upload,
+                 font=self.f.small).pack(side="bottom", anchor="w", pady=(S(8), 0))
         self.zone.pack(fill="both", expand=True)
         self.zone.bind("<Configure>", self._layout_zone)
         self.zone.bind("<Button-1>", lambda e: self.choose_image())
@@ -474,9 +471,7 @@ class AdoptDialog:
 
     def set_method(self, method: str):
         self.method = method
-        for m, tab in self.tabs.items():
-            active = m == method
-            tab.config(bg=CARD if active else SEG_BG, fg=TEXT if active else MUTED)
+        self.tabs.select(method)
         self.pages[method].tkraise()
         if method == "upload":
             self.ink_row.pack_forget()
@@ -507,13 +502,12 @@ class AdoptDialog:
                 photo = ImageTk.PhotoImage(fit_image(img, max_w, max_h), master=self.top)
                 self._photos[f"style{i}"] = photo
                 label.config(image=photo)
-            card.config(highlightbackground=ACCENT if i == self.style_i else "#E4E7EE")
+        self._paint_cards()
         self._update_adopt()
 
     def set_style(self, index: int):
         self.style_i = index
-        for i, (card, _label) in enumerate(self.cards):
-            card.config(highlightbackground=ACCENT if i == index else "#E4E7EE")
+        self._paint_cards()
 
     def set_ink(self, color: str):
         self.ink = color
@@ -526,9 +520,7 @@ class AdoptDialog:
         S = self.px
         for color, sw in self.swatches.items():
             sw.delete("all")
-            if color == self.ink:
-                sw.create_oval(S(1), S(1), S(23), S(23), outline=ACCENT, width=max(1, S(2)))
-            sw.create_oval(S(5), S(5), S(19), S(19), fill=color, outline=color)
+            sw.create_image(0, 0, anchor="nw", image=W.swatch_image(self.top, S(24), color, color == self.ink))
 
     # ---- draw ------------------------------------------------------------
 
@@ -574,7 +566,9 @@ class AdoptDialog:
         S, z = self.px, self.zone
         w, h = self.zone_w, self.zone_h
         z.delete("all")
-        z.create_rectangle(S(3), S(3), w - S(3), h - S(3), outline=ACCENT if active else "#B4BACB", dash=(6, 4))
+        z.create_image(0, 0, anchor="nw", image=W.dashed_box_image(
+            self.top, w, h, S(12), ACCENT if active else "#B4BACB", ACCENT_SOFT if active else FIELD_BG, CARD,
+            dash=S(7), gap=S(5), bw=max(1, round(self.scale))))
         if active:
             z.create_text(w / 2, h / 2, text="Release to use this picture", font=self.f.body_bold, fill=ACCENT)
         elif self.upload_img is not None:

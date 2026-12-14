@@ -19,22 +19,29 @@ except Exception:
 APP_NAME = "PQC PDF Lock"
 VAULT_SUFFIX = ".pqcvault"
 
-BG = "#F4F5F9"
+BG = "#F5F6FA"  # window background
 CARD = "#FFFFFF"
-FIELD_BG = "#F8F9FC"
-SEG_BG = "#E6E8F0"
-BORDER = "#DFE2EA"
-TEXT = "#1C2130"
-MUTED = "#687082"
+FIELD_BG = "#FAFBFD"  # text boxes
+FIELD_BORDER = "#D9DEE7"
+SEG_BG = "#E9EBF1"  # the track behind tabs
+BORDER = "#E3E6ED"
+BORDER_STRONG = "#C9CFDA"  # pointed-at borders, secondary buttons
+TEXT = "#161A25"
+MUTED = "#61697C"
+SUBTLE = "#9AA1B0"
 ACCENT = "#4F46E5"
 ACCENT_HOVER = "#4338CA"
+ACCENT_PRESS = "#3730A3"
 ACCENT_SOFT = "#EEF0FF"
-DISABLED_BG = "#B9BDCB"
+ACCENT_RING = "#A5B4FC"  # keyboard focus on accent-colored things
+DISABLED_BG = "#C3C7D4"
 SUCCESS = "#047857"
+SUCCESS_SOFT = "#E7F6EE"
 ERROR = "#B91C1C"
+ERROR_SOFT = "#FDEDED"
 WARN = "#B45309"
-NOTE_BG = "#FFF7E8"
-NOTE_FG = "#8A5300"
+NOTE_BG = "#FFF7E6"
+NOTE_FG = "#7A4A00"
 CANVAS_BG = "#E5E7ED"
 BULLET = "•"
 
@@ -260,80 +267,68 @@ def ui_scale(widget) -> float:
 
 
 def get_fonts(widget):
+    """The app's fonts. On Windows 11 that's Segoe UI Variable, with its semibold for headings and buttons."""
     root = widget._root()
     cached = getattr(root, "_pdf_lock_fonts", None)
     if cached is not None:
         return cached
-    family = "Segoe UI" if sys.platform == "win32" else tkfont.nametofont("TkDefaultFont").actual("family")
+    have = set(tkfont.families(root))
+    default = tkfont.nametofont("TkDefaultFont").actual("family")
+
+    def pick(*names):
+        return next((n for n in names if n in have), None)
+
+    bump = 0
+    if sys.platform == "win32":
+        text = pick("Segoe UI Variable Text", "Segoe UI") or default
+        display = pick("Segoe UI Variable Display", "Segoe UI") or text
+        semibold = pick("Segoe UI Variable Text Semibold", "Segoe UI Semibold")
+        display_semibold = pick("Segoe UI Variable Display Semib", "Segoe UI Semibold")
+    else:
+        text = display = default
+        semibold = display_semibold = None
+        if sys.platform == "darwin":
+            bump = 3  # Tk on a Mac counts 72 points to the inch, so the same size looks smaller there
+
+    def regular(size):
+        return (text, size + bump)
+
+    def strong(size, family, fallback=text):
+        return (family, size + bump) if family else (fallback, size + bump, "bold")
+
     fonts = SimpleNamespace(
-        family=family,
-        title=(family, 17, "bold"),
-        title2=(family, 14, "bold"),
-        sub=(family, 10),
-        label=(family, 10, "bold"),
-        body=(family, 10),
-        body_bold=(family, 10, "bold"),
-        small=(family, 9),
-        small_bold=(family, 9, "bold"),
-        tiny_bold=(family, 8, "bold"),
-        entry=(family, 11),
-        button=(family, 11, "bold"),
-        link=tkfont.Font(root, family=family, size=10, underline=True),
-        small_link=tkfont.Font(root, family=family, size=9, underline=True),
+        family=text,
+        title=strong(16, display_semibold, display),
+        title2=strong(13, display_semibold, display),
+        sub=regular(10),
+        label=strong(10, semibold),
+        heading=strong(11, semibold),
+        body=regular(10),
+        body_bold=strong(10, semibold),
+        small=regular(9),
+        small_bold=strong(9, semibold),
+        tiny_bold=strong(8, semibold),
+        entry=regular(11),
+        button=strong(11, semibold),
+        link=tkfont.Font(root, family=text, size=10 + bump, underline=True),
+        small_link=tkfont.Font(root, family=text, size=9 + bump, underline=True),
     )
     root._pdf_lock_fonts = fonts
     return fonts
 
 
-class FlatButton(tk.Label):
-    """A label that behaves like a button, so its colors look the same everywhere."""
+def match_title_bar(window, color: str = BG) -> None:
+    """On Windows 11, give the title bar the color of the window's top, so the two look like one surface."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
 
-    STYLES = {
-        "primary": {"bg": ACCENT, "fg": "#FFFFFF", "hover": ACCENT_HOVER, "border": ACCENT},
-        "secondary": {"bg": CARD, "fg": TEXT, "hover": "#EFF0F5", "border": BORDER},
-        "toolbar": {"bg": CARD, "fg": TEXT, "hover": "#ECEEF5", "border": CARD},
-        "danger": {"bg": CARD, "fg": ERROR, "hover": "#FDECEC", "border": CARD},
-    }
-
-    def __init__(self, master, text, command, kind="primary", font=None, padx=14, pady=6):
-        self._st = self.STYLES[kind]
-        self._kind = kind
-        super().__init__(
-            master, text=text, font=font, padx=padx, pady=pady, cursor="hand2", takefocus=1,
-            bg=self._st["bg"], fg=self._st["fg"], highlightthickness=1,
-            highlightbackground=self._st["border"], highlightcolor=ACCENT,
-        )
-        self._command = command
-        self._enabled = True
-        self._hover = False
-        self.bind("<Enter>", lambda e: self._set_hover(True))
-        self.bind("<Leave>", lambda e: self._set_hover(False))
-        self.bind("<ButtonRelease-1>", self._on_click)
-        self.bind("<Key-space>", lambda e: self._fire())
-
-    def _set_hover(self, hover):
-        self._hover = hover
-        self._paint()
-
-    def _paint(self):
-        if not self._enabled:
-            if self._kind == "primary":
-                self.config(bg=DISABLED_BG, fg="#FFFFFF", highlightbackground=DISABLED_BG, cursor="arrow")
-            else:
-                self.config(bg=self._st["bg"], fg="#A9AEBB", highlightbackground=self._st["border"], cursor="arrow")
-        else:
-            self.config(bg=self._st["hover"] if self._hover else self._st["bg"], fg=self._st["fg"],
-                        highlightbackground=self._st["border"], cursor="hand2")
-
-    def _on_click(self, event):
-        if 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
-            self._fire()
-
-    def _fire(self):
-        if self._enabled and self._command:
-            self._command()
-        return "break"
-
-    def set_enabled(self, enabled: bool):
-        self._enabled = enabled
-        self._paint()
+        window.update_idletasks()
+        hwnd = int(window.wm_frame(), 16)
+        for attribute, value in ((35, color), (36, TEXT)):  # DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR
+            r, g, b = (int(value[i:i + 2], 16) for i in (1, 3, 5))
+            ref = ctypes.c_int(r | (g << 8) | (b << 16))
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(ref), ctypes.sizeof(ref))
+    except Exception:  # Windows 10 and other systems: the usual title bar
+        pass

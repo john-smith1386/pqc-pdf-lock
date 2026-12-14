@@ -1,0 +1,44 @@
+# Exact versions for the packaged app, on Windows and macOS.
+# The build scripts install these into packaging/.venv, run the tests against them, then freeze the app,
+# so every build bundles the same libraries. Change a version on purpose, then rebuild and check again
+# (see docs/building.md).
+#
+# Why some versions are held back:
+#   pypdf 6.x:        tests/test_lock.py reads pypdf's private Encryption.V, which pypdf 7 removed.
+#   pillow < 13:      kept below 13, like everywhere else on the developer's PC.
+#   reportlab 5.1.0:  the newest ReportLab that allows Pillow < 13 (5.1.1 and later need Pillow 13).
+#   Intel Macs:       cryptography 49+ and argon2-cffi-bindings 26+ publish no Intel Mac wheels, so the
+#                     Intel build uses the last versions that do (cryptography 48.0.1, bindings 25.1.0).
+#   pypdfium2 5.15.2: its Mac wheels need macOS 13 or newer, so the Mac apps do too.
+
+# The app's libraries (requirements.txt has the ranges the app supports)
+pypdf==6.21.4
+cryptography==51.0.1 ; sys_platform != "darwin" or platform_machine != "x86_64"
+cryptography==48.0.1 ; sys_platform == "darwin" and platform_machine == "x86_64"
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0 ; sys_platform != "darwin" or platform_machine != "x86_64"
+argon2-cffi-bindings==25.1.0 ; sys_platform == "darwin" and platform_machine == "x86_64"
+cffi==2.1.1
+pycparser==3.12
+pypdfium2==5.15.2
+reportlab==5.1.0
+charset-normalizer==3.5.3
+pillow==12.3.0
+tkinterdnd2==0.7.0
+
+# The packager (PyInstaller is GPL with an exception that allows bundling apps under any license)
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+altgraph==0.17.5
+packaging==26.4
+setuptools==84.2.1
+pefile==2024.8.26 ; sys_platform == "win32"
+pywin32-ctypes==0.2.3 ; sys_platform == "win32"
+macholib==1.16.4 ; sys_platform == "darwin"
+
+# The tests, run before each build. Not bundled into the app.
+pytest==9.2.0
+pluggy==1.7.0
+iniconfig==2.3.1
+Pygments==2.21.0
+colorama==0.4.6 ; sys_platform == "win32"

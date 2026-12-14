@@ -23,9 +23,9 @@ from types import SimpleNamespace
 
 import passphrase
 from pdf_common import (
-    ACCENT, ACCENT_SOFT, APP_NAME, BG, BORDER, BULLET, CARD, ERROR, FIELD_BG, MUTED, NOTE_BG, NOTE_FG, SEG_BG,
-    SUCCESS, TEXT, VAULT_SUFFIX, WARN, FlatButton, PdfLockError, enable_file_drop, get_fonts, human_size,
-    load_settings, make_root, open_path, read_file_bytes, reveal_in_folder, save_settings, shorten,
+    ACCENT, ACCENT_RING, ACCENT_SOFT, APP_NAME, BG, BORDER, BORDER_STRONG, BULLET, CARD, ERROR, FIELD_BG, MUTED,
+    SUCCESS, TEXT, VAULT_SUFFIX, WARN, PdfLockError, enable_file_drop, get_fonts, human_size, load_settings,
+    make_root, match_title_bar, open_path, read_file_bytes, reveal_in_folder, save_settings, shorten,
     suggest_output, ui_scale, write_file_atomic,
 )
 
@@ -33,10 +33,11 @@ try:
     from pypdf import PdfReader, PdfWriter
     import cryptography  # noqa: F401  (pypdf uses it for AES-256)
     import vault
+    import widgets as W  # the window's drawn widgets (needs Pillow)
 
     MISSING_DEPENDENCY = None
 except ImportError as exc:  # shown to the person in a dialog instead
-    PdfReader = PdfWriter = vault = None
+    PdfReader = PdfWriter = vault = W = None
     MISSING_DEPENDENCY = exc
 
 
@@ -184,6 +185,9 @@ def password_strength(pw: str) -> tuple[str, str]:
 # --------------------------------------------------------------------------
 
 STANDARD_NOTE = "Keep this password somewhere safe. If it's forgotten, there's no way to open the locked file again."
+STRENGTH_LEVELS = {"Weak": 1, "Fair": 2, "Strong": 3}  # bars lit in the meter under the new password
+PDF_TILE = ("file-text", "#DC2626", "#FDECEC")  # icon, its color, the tile's color
+VAULT_TILE = ("shield-check", ACCENT, ACCENT_SOFT)
 
 
 def vault_note() -> str:
@@ -192,42 +196,20 @@ def vault_note() -> str:
             "If you forget it, nobody can open the vault.")
 
 
-def _radio_image(master, size: int, on: bool, bg: str) -> tk.PhotoImage:
-    """A smooth radio-button circle. (Tk's canvas draws circles without smoothing.)"""
-    def rgb(color):
-        return tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
-
-    back, ring, fill, dot = rgb(bg), rgb(ACCENT if on else "#A3A9B8"), rgb("#FFFFFF"), rgb(ACCENT)
-    r_out = size / 2 - 0.5
-    r_in = r_out - max(1.3, size / 11)
-    r_dot = size * 0.24
-    n = 4  # samples per pixel side
-    rows = []
-    for y in range(size):
-        row = []
-        for x in range(size):
-            acc = [0, 0, 0]
-            for sy in range(n):
-                for sx in range(n):
-                    d = ((x + (sx + 0.5) / n - size / 2) ** 2 + (y + (sy + 0.5) / n - size / 2) ** 2) ** 0.5
-                    c = back if d > r_out else ring if d > r_in else dot if (on and d <= r_dot) else fill
-                    for i in range(3):
-                        acc[i] += c[i]
-            row.append("#%02x%02x%02x" % tuple(round(a / (n * n)) for a in acc))
-        rows.append("{" + " ".join(row) + "}")
-    img = tk.PhotoImage(master=master, width=size, height=size)
-    img.put(" ".join(rows))
-    return img
-
-
 class App:
-    MODES = (("lock", "Add password"), ("unlock", "Remove password"), ("sign", "Sign & fill"))
+    MODES = (("lock", "Lock", "lock"), ("unlock", "Unlock", "unlock"), ("sign", "Sign & fill", "pen"))
+    DROP_TEXT = {  # the drop zone's words for each tab, before a file is chosen
+        "lock": ("Drop a PDF here to lock it", "Or a PQC vault, to change its passphrase"),
+        "unlock": ("Drop a locked PDF or vault here", "Takes a password off, or opens a PQC vault"),
+        "sign": ("Drop a PDF here to sign it", "Add your signature, initials, the date or any text"),
+    }
 
     def __init__(self, root: tk.Tk, initial: str | None = None):
         self.root = root
         self.scale = ui_scale(root)
         self.f = get_fonts(root)
-        self.content_w = self.px(470)
+        self.content_w = self.px(480)
+        self.inner_w = self.content_w - self.px(40)  # inside the options card
 
         self.mode = "lock"
         self.src: str | None = None
@@ -238,8 +220,12 @@ class App:
         self.worker: threading.Thread | None = None
         self.result = None
         self.editors: list = []
+        self.dnd = False
         self._detail = ""
-        self._auto_shown = False  # "Show passwords" was turned on by Suggest, not by the person
+        self._auto_shown = False  # passwords were shown by Suggest, not by the person
+        self._suggested = ""
+        self._dragging = False  # a file is being dragged over the window
+        self._drop_hover = False
         self.lock_type = load_settings().get("lock_type")
         if self.lock_type not in ("standard", "vault"):
             self.lock_type = "standard"
@@ -250,14 +236,15 @@ class App:
         self._set_icon()
         self._build()
         self.dnd = enable_file_drop(root, self._on_drop, self._drop_enter, self._drop_leave)
-        self._show_no_file()
         self._apply_mode()
         self.refresh_output()
         if initial:
             self.load_file(initial)
         root.bind("<Return>", lambda e: self.run())
+        root.bind("<Control-o>", lambda e: self.choose_file())
         root.protocol("WM_DELETE_WINDOW", self.quit)
         self._center()
+        match_title_bar(root, BG)
 
     # ---- helpers ---------------------------------------------------------
 
@@ -268,24 +255,24 @@ class App:
         self.root.update_idletasks()
         self._fit_to_screen()
         self.root.update_idletasks()
-        w, h = self.root.winfo_reqwidth(), self.root.winfo_reqheight()
+        w = self.root.winfo_reqwidth()
+        tall = min(self.px(880), self.root.winfo_screenheight() - self.px(120))  # its height with a file chosen
         x = max(0, (self.root.winfo_screenwidth() - w) // 2)
-        y = max(0, (self.root.winfo_screenheight() - h) // 3)
+        y = max(0, (self.root.winfo_screenheight() - tall) // 3)
         self.root.geometry(f"+{x}+{y}")
 
     def _set_icon(self):
+        if sys.platform == "win32" and os.path.exists(W.ICON_FILE):
+            try:
+                self.root.iconbitmap(default=W.ICON_FILE)  # sharp at every size, in every window
+                return
+            except tk.TclError:
+                pass
+        if sys.platform == "darwin" and getattr(sys, "frozen", False):
+            return  # the app's own icon is already in the Dock
         try:
-            img = tk.PhotoImage(master=self.root, width=32, height=32)
-            for y in range(4, 16):  # shackle
-                for x in range(4, 28):
-                    d = ((x - 15.5) ** 2 + (y - 15) ** 2) ** 0.5
-                    if 6 <= d <= 9.5:
-                        img.put(ACCENT, to=(x, y, x + 1, y + 1))
-            img.put(ACCENT, to=(5, 14, 27, 29))  # body
-            img.put("#FFFFFF", to=(14, 18, 18, 22))  # keyhole
-            img.put("#FFFFFF", to=(15, 21, 17, 25))
-            self._icon = img
-            self.root.iconphoto(True, img)
+            self._icon = W.app_logo(self.root, 64)
+            self.root.iconphoto(True, self._icon)
         except tk.TclError:
             pass
 
@@ -298,6 +285,20 @@ class App:
         else:
             self.vbar.pack_forget()
             self.canvas.yview_moveto(0)
+        self.root.after_idle(self._keep_on_screen)
+
+    def _keep_on_screen(self):
+        """When the window grows (say, a file was chosen), move it up if its bottom would be off the screen."""
+        try:
+            geometry = self.root.geometry()  # "WxH+X+Y", the position of the window's frame
+            _, x, y = geometry.split("+")
+            x, y = int(x), int(y)
+            bottom = self.root.winfo_rooty() + self.root.winfo_height()
+        except (tk.TclError, ValueError):
+            return
+        limit = self.root.winfo_screenheight() - self.px(56)  # above the taskbar
+        if bottom > limit:
+            self.root.geometry(f"+{x}+{max(0, y - (bottom - limit))}")
 
     def _on_wheel(self, event):
         if self.vbar.winfo_ismapped():
@@ -322,219 +323,305 @@ class App:
         holder.pack(fill="both", expand=True)
         self.canvas = tk.Canvas(holder, bg=BG, highlightthickness=0, bd=0)
         self.canvas.pack(side="left", fill="both", expand=True)
-        self.vbar = tk.Scrollbar(holder, orient="vertical", command=self.canvas.yview)
+        self.vbar = W.ScrollBar(holder, command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.vbar.set)
-        outer = tk.Frame(self.canvas, bg=BG, padx=S(28), pady=S(22))
-        self.canvas.create_window(0, 0, window=outer, anchor="nw")
-        outer.bind("<Configure>", self._fit_to_screen)
+        page = tk.Frame(self.canvas, bg=BG, padx=S(24), pady=S(20))
+        self.canvas.create_window(0, 0, window=page, anchor="nw")
+        page.bind("<Configure>", self._fit_to_screen)
         self.root.bind("<MouseWheel>", self._on_wheel)  # this window only, not the signing editor
-        self.page = outer
-        tk.Frame(outer, bg=BG, width=self.content_w, height=0).pack()  # fixes the width
+        self.page = page
+        page.columnconfigure(0, weight=1)
+        tk.Frame(page, bg=BG, width=self.content_w, height=0).grid(row=9, column=0)  # fixes the width
 
-        tk.Label(outer, text=APP_NAME, font=f.title, bg=BG, fg=TEXT).pack(anchor="w")
-        tk.Label(
-            outer, text="Add or remove a password, or sign and fill in a PDF. Everything happens on this "
-                        "computer; nothing is uploaded.",
-            font=f.sub, bg=BG, fg=MUTED, wraplength=self.content_w, justify="left",
-        ).pack(anchor="w", pady=(S(2), S(16)))
+        # The app's icon, its name and what it does
+        head = tk.Frame(page, bg=BG)
+        head.grid(row=0, column=0, sticky="ew")
+        self._logo = W.app_logo(self.root, S(44))
+        tk.Label(head, image=self._logo, bg=BG, bd=0).pack(side="left", padx=(0, S(12)))
+        names = tk.Frame(head, bg=BG)
+        names.pack(side="left")
+        tk.Label(names, text=APP_NAME, font=f.title, bg=BG, fg=TEXT).pack(anchor="w")
+        tk.Label(names, text="Lock, unlock and sign PDFs. Nothing leaves this computer.", font=f.small,
+                 bg=BG, fg=MUTED).pack(anchor="w")
 
-        # Mode switch
-        seg = tk.Frame(outer, bg=SEG_BG, padx=S(3), pady=S(3))
-        seg.pack(fill="x")
-        seg.columnconfigure((0, 1, 2), weight=1, uniform="seg")
-        self.segs = {}
-        for i, (mode, label) in enumerate(self.MODES):
-            tab = tk.Label(seg, text=label, font=f.label, pady=S(7), cursor="hand2")
-            tab.grid(row=0, column=i, sticky="ew")
-            tab.bind("<Button-1>", lambda e, m=mode: self.set_mode(m))
-            self.segs[mode] = tab
+        # What to do
+        self.tabs = W.Segmented(page, self.MODES, self.set_mode, width=self.content_w, font=f.label)
+        self.tabs.grid(row=1, column=0, sticky="ew", pady=(S(16), 0))
 
-        # Card
-        card = tk.Frame(outer, bg=CARD, highlightthickness=1, highlightbackground=BORDER,
-                        highlightcolor=BORDER, padx=S(20), pady=S(18))
-        card.pack(fill="x", pady=(S(14), 0))
-        card.columnconfigure(0, weight=1)
-        self.card = card
-        inner_w = self.content_w - S(42)
+        # The file: a drop zone until one is chosen, then a card about it
+        self.drop_zone = self._build_drop_zone(page)
+        self.drop_zone.grid(row=2, column=0, sticky="ew", pady=(S(12), 0))
+        self.file_card = self._build_file_card(page)
+        self.file_card.grid(row=2, column=0, sticky="ew", pady=(S(12), 0))
 
-        # File (also the drop zone)
-        fsec = tk.Frame(card, bg=CARD)
-        fsec.grid(row=0, column=0, sticky="ew")
-        fsec.columnconfigure(0, weight=1)
-        tk.Label(fsec, text="PDF file", font=f.label, bg=CARD, fg=TEXT).grid(row=0, column=0, sticky="w")
-        fbox = self.fbox = tk.Frame(fsec, bg=FIELD_BG, highlightthickness=1, highlightbackground=BORDER,
-                                    highlightcolor=BORDER, padx=S(12), pady=S(10), cursor="hand2")
-        fbox.grid(row=1, column=0, sticky="ew", pady=(S(6), 0))
-        fbox.columnconfigure(0, weight=1)
-        self.namerow = tk.Frame(fbox, bg=FIELD_BG)
-        self.namerow.grid(row=0, column=0, sticky="w")
-        self.file_name = tk.Label(self.namerow, text="", font=f.body_bold, bg=FIELD_BG, fg=TEXT)
-        self.file_name.pack(side="left")
-        self.badge = tk.Label(self.namerow, text="", font=f.small_bold, padx=S(7), pady=0)
-        self.file_detail = tk.Label(fbox, text="", font=f.small, bg=FIELD_BG, fg=MUTED, justify="left",
-                                    wraplength=inner_w - S(110))
-        self.file_detail.grid(row=1, column=0, sticky="w", pady=(S(2), 0))
-        FlatButton(fbox, "Choose…", self.choose_file, kind="secondary", font=f.body,
-                   padx=S(12), pady=S(4)).grid(row=0, column=1, rowspan=2, padx=(S(10), 0))
-        for w in (fbox, self.namerow, self.file_name, self.file_detail):
-            w.bind("<Button-1>", lambda e: self.choose_file())
-
-        # Situation-specific note (e.g. "this PDF has no password")
-        self.context = tk.Label(card, text="", font=f.small, bg=CARD, fg=MUTED, justify="left", wraplength=inner_w)
-        self.context.grid(row=1, column=0, sticky="w", pady=(S(8), 0))
-
-        # Password fields, with the kind of lock between the current password and the new one
-        self.current = self._password_field(card, "Current password", inner_w)
-        self.current.frame.grid(row=2, column=0, sticky="ew", pady=(S(16), 0))
-        self.lock_sec = self._build_lock_type(card, inner_w)
-        self.lock_sec.grid(row=3, column=0, sticky="ew", pady=(S(16), 0))
-        self.new = self._password_field(card, "New password", inner_w)
-        self.new.frame.grid(row=4, column=0, sticky="ew", pady=(S(16), 0))
-        self.confirm = self._password_field(card, "Confirm new password", inner_w)
-        self.confirm.frame.grid(row=5, column=0, sticky="ew", pady=(S(12), 0))
+        # What to do with it
+        self.opts = W.RoundBox(page, fill=CARD, border=BORDER, radius=S(14), width=self.content_w)
+        self.opts.grid(row=3, column=0, sticky="ew", pady=(S(12), 0))
+        self._opts_pad = (S(20), S(16))
+        self._opts_plain = False
+        body = self.opts.body(*self._opts_pad)
+        body.columnconfigure(0, weight=1)
+        w = self.inner_w
+        self.context = W.Callout(body, width=w, kind="info")  # e.g. "this PDF has no password"
+        self.context_btn = W.Button(self.context.actions, "", lambda: self.set_mode(self._context_goto),
+                                    kind="link", font=f.small_bold, padx=S(8), pady=S(3), icon_size=S(15))
+        self.context_btn.pack(side="left")
+        self._context_goto = None
+        self.current = self._password_field(body, "Current password", w)
+        self.lock_sec = self._build_lock_type(body, w)
+        self.new = self._password_field(body, "New password", w, meter=True)
+        self.confirm = self._password_field(body, "Confirm new password", w, match=True)
+        self.note = W.Callout(body, width=w, kind="note", text=STANDARD_NOTE)
+        self.osec = self._build_output(body, w)
+        # Each row, with the space above it when another row is shown above it
+        self._rows = [(self.context, 0), (self.current.frame, S(16)), (self.lock_sec, S(16)),
+                      (self.new.frame, S(16)), (self.confirm.frame, S(12)), (self.note, S(14)), (self.osec, S(18))]
+        for i, (widget, _gap) in enumerate(self._rows):
+            widget.grid(row=i, column=0, sticky="ew")
         self.new.var.trace_add("write", self._on_password_typed)
         self.confirm.var.trace_add("write", self._on_password_typed)
-
-        self.show_row = tk.Frame(card, bg=CARD)
-        self.show_row.grid(row=6, column=0, sticky="ew", pady=(S(10), 0))
         self.show_var = tk.BooleanVar(value=False)
-        self.show_cb = tk.Checkbutton(
-            self.show_row, text="Show passwords", variable=self.show_var, command=self._toggle_show,
-            font=f.small, bg=CARD, fg=TEXT, activebackground=CARD, selectcolor=CARD,
-            highlightthickness=0, bd=0, cursor="hand2",
-        )
-        self.show_cb.pack(side="left")
-        self.suggest_link = tk.Label(self.show_row, text="Suggest a strong passphrase", font=f.small_link,
-                                     bg=CARD, fg=ACCENT, cursor="hand2")
-        self.suggest_link.bind("<Button-1>", lambda e: self.suggest_passphrase())
+        self.suggest_link = W.Button(self.new.side, "Suggest a strong passphrase", self.suggest_passphrase,
+                                     kind="link", font=f.small_bold, padx=S(7), pady=S(2), icon="sparkle",
+                                     icon_size=S(14))
+        self.suggest_link.pack(side="right")
 
-        self.note = tk.Label(
-            card, text=STANDARD_NOTE, font=f.small, bg=NOTE_BG, fg=NOTE_FG, justify="left",
-            wraplength=inner_w - S(20), padx=S(10), pady=S(7), anchor="w",
-        )
-        self.note.grid(row=7, column=0, sticky="ew", pady=(S(12), 0))
+        # Go
+        self.action = W.Button(page, "Lock PDF", self.run, kind="primary", font=f.button, pady=S(11), icon="lock",
+                               icon_size=S(18), radius=S(10))
+        self.action.grid(row=4, column=0, sticky="ew", pady=(S(14), 0))
 
-        self.divider = tk.Frame(card, bg=BORDER, height=1)
-        self.divider.grid(row=8, column=0, sticky="ew", pady=(S(18), 0))
+        # What happened, with links to the saved file
+        self.banner = W.Callout(page, width=self.content_w, kind="info", font=f.body)
+        self.banner.grid(row=5, column=0, sticky="ew", pady=(S(12), 0))
+        self.banner.grid_remove()
+        link = dict(kind="link", font=f.small_bold, padx=S(8), pady=S(3), icon_size=S(15))
+        self.open_link = W.Button(self.banner.actions, "Open", lambda: open_path(self.last_output),
+                                  icon="external", **link)
+        self.show_link = W.Button(self.banner.actions, "Show in folder", lambda: reveal_in_folder(self.last_output),
+                                  icon="folder", **link)
 
-        # Output
-        osec = self.osec = tk.Frame(card, bg=CARD)
-        osec.grid(row=9, column=0, sticky="ew", pady=(S(16), 0))
-        osec.columnconfigure(0, weight=1)
-        tk.Label(osec, text="Save as", font=f.label, bg=CARD, fg=TEXT).grid(row=0, column=0, sticky="w")
-        obox = tk.Frame(osec, bg=FIELD_BG, highlightthickness=1, highlightbackground=BORDER,
-                        highlightcolor=BORDER, padx=S(12), pady=S(10))
-        obox.grid(row=1, column=0, sticky="ew", pady=(S(6), 0))
-        obox.columnconfigure(0, weight=1)
-        self.out_name = tk.Label(obox, text="", font=f.body_bold, bg=FIELD_BG, fg=TEXT, anchor="w")
-        self.out_name.grid(row=0, column=0, sticky="w")
-        self.out_dir = tk.Label(obox, text="", font=f.small, bg=FIELD_BG, fg=MUTED, anchor="w")
-        self.out_dir.grid(row=1, column=0, sticky="w", pady=(S(2), 0))
-        self.change_btn = FlatButton(obox, "Change…", self.choose_output, kind="secondary", font=f.body,
-                                     padx=S(12), pady=S(4))
-        self.change_btn.grid(row=0, column=1, rowspan=2, padx=(S(10), 0))
-        self.replace_var = tk.BooleanVar(value=False)
-        self.replace_cb = tk.Checkbutton(
-            osec, text="Replace the original file instead", variable=self.replace_var,
-            command=self.refresh_output, font=f.small, bg=CARD, fg=TEXT, activebackground=CARD,
-            selectcolor=CARD, highlightthickness=0, bd=0, cursor="hand2",
-        )
-        self.replace_cb.grid(row=2, column=0, sticky="w", pady=(S(8), 0))
+    def _build_drop_zone(self, parent):
+        S, f = self.px, self.f
+        zone = W.RoundBox(parent, fill=CARD, border=BORDER_STRONG, radius=S(14), dash=(S(7), S(5)),
+                          width=self.content_w, cursor="hand2")
+        body = zone.body(padx=S(20), pady=S(28))
+        body.columnconfigure(0, weight=1)
+        self.drop_icon = tk.Label(body, bd=0, bg=CARD)
+        self.drop_icon.grid(row=0, column=0)
+        self.drop_title = tk.Label(body, text="", font=f.heading, bg=CARD, fg=TEXT)
+        self.drop_title.grid(row=1, column=0, pady=(S(12), 0))
+        self.drop_sub = tk.Label(body, text="", font=f.small, bg=CARD, fg=MUTED)
+        self.drop_sub.grid(row=2, column=0, pady=(S(3), 0))
+        self.choose_btn = W.Button(body, "Choose a file", self.choose_file, kind="secondary", font=f.body_bold,
+                                   padx=S(16), pady=S(6))
+        self.choose_btn.grid(row=3, column=0, pady=(S(16), 0))
+        W.bind_tree(zone, "<Button-1>", lambda e: self.choose_file())
+        W.bind_tree(zone, "<Enter>", lambda e: self._set_drop_hover(True))
+        W.bind_tree(zone, "<Leave>", lambda e: self._set_drop_hover(False))
+        return zone
 
-        # Action + status
-        self.action = FlatButton(outer, "Lock PDF", self.run, kind="primary", font=f.button, pady=S(10))
-        self.action.pack(fill="x", pady=(S(16), 0))
-        status_row = tk.Frame(outer, bg=BG)
-        status_row.pack(fill="x", pady=(S(10), 0))
-        self.status = tk.Label(status_row, text="", font=f.body, bg=BG, fg=MUTED, justify="left",
-                               anchor="w", wraplength=self.content_w)
-        self.status.pack(side="left", anchor="w")
-        self.links = tk.Frame(status_row, bg=BG)
-        self.show_link = tk.Label(self.links, text="Show in folder", font=f.link, bg=BG, fg=ACCENT, cursor="hand2")
-        self.show_link.bind("<Button-1>", lambda e: reveal_in_folder(self.last_output))
-        self.open_link = tk.Label(self.links, text="Open", font=f.link, bg=BG, fg=ACCENT, cursor="hand2")
-        self.open_link.bind("<Button-1>", lambda e: open_path(self.last_output))
+    def _build_file_card(self, parent):
+        S, f = self.px, self.f
+        card = W.RoundBox(parent, fill=CARD, border=BORDER, radius=S(14), width=self.content_w)
+        body = card.body(padx=S(16), pady=S(13))
+        body.columnconfigure(1, weight=1)
+        self.file_icon = tk.Label(body, bd=0, bg=CARD)
+        self.file_icon.grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, S(12)))
+        self.namerow = tk.Frame(body, bg=CARD)
+        self.namerow.grid(row=0, column=1, sticky="w")
+        self.file_name = tk.Label(self.namerow, text="", font=f.body_bold, bg=CARD, fg=TEXT, bd=0, padx=0)
+        self.file_name.pack(side="left")
+        self.badge = W.Badge(self.namerow)
+        self.badge.pack(side="left", padx=(S(8), 0))
+        self.file_detail = tk.Label(body, text="", font=f.small, bg=CARD, fg=MUTED, justify="left", anchor="w",
+                                    bd=0, padx=0)
+        self.file_detail.grid(row=1, column=1, sticky="w", pady=(S(2), 0))
+        self.change_file_btn = W.Button(body, "Change", self.choose_file, kind="secondary", font=f.body,
+                                        padx=S(12), pady=S(4))
+        self.change_file_btn.grid(row=0, column=2, rowspan=2, sticky="e", padx=(S(10), 0))
+        W.Tooltip(self.change_file_btn, "Choose another file (Ctrl+O)")
+        # room for the name and details: the card, less its padding, the icon and the button
+        self._file_text_w = (self.content_w - 2 * S(16) - S(40) - S(12) - S(10)
+                             - self.change_file_btn.winfo_reqwidth())
+        return card
 
     def _build_lock_type(self, parent, width):
         """Two cards to pick from: a standard PDF password, or a PQC vault."""
         S, f = self.px, self.f
         sec = tk.Frame(parent, bg=CARD)
         sec.columnconfigure((0, 1), weight=1, uniform="lock")
-        tk.Label(sec, text="Lock type", font=f.label, bg=CARD, fg=TEXT).grid(row=0, column=0, columnspan=2,
-                                                                            sticky="w")
-        size, gap = S(16), S(5)
-        self._radio = {(True, ACCENT_SOFT): _radio_image(self.root, size, True, ACCENT_SOFT),
-                       (False, FIELD_BG): _radio_image(self.root, size, False, FIELD_BG)}
-        text_w = (width - 2 * gap) // 2 - S(22) - size - S(8)
+        tk.Label(sec, text="Lock type", font=f.label, bg=CARD, fg=TEXT, bd=0, padx=0).grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        gap, self._radio_size = S(10), S(18)
+        text_w = (width - gap) // 2 - 2 * S(14) - self._radio_size - S(10)
         self.lock_cards = {}
         choices = (("standard", "Standard password", "Opens in any PDF reader"),
                    ("vault", "PQC vault", "Far harder to crack. Opens only in PQC PDF Lock"))
         for i, (kind, title, desc) in enumerate(choices):
-            box = tk.Frame(sec, highlightthickness=1, padx=S(10), pady=S(9), cursor="hand2")
-            box.grid(row=1, column=i, sticky="nsew", pady=(S(6), 0), padx=(0, gap) if i == 0 else (gap, 0))
-            box.columnconfigure(1, weight=1)
-            dot = tk.Label(box, bd=0, cursor="hand2")
-            dot.grid(row=0, column=0, sticky="w", padx=(0, S(8)))
-            name = tk.Label(box, text=title, font=f.body_bold, fg=TEXT, anchor="w", cursor="hand2")
-            name.grid(row=0, column=1, sticky="w")
-            sub = tk.Label(box, text=desc, font=f.small, fg=MUTED, anchor="w", justify="left",
-                           wraplength=text_w, cursor="hand2")
-            sub.grid(row=1, column=1, sticky="w", pady=(S(1), 0))
-            for w in (box, dot, name, sub):
-                w.bind("<Button-1>", lambda e, k=kind: self.set_lock_type(k))
-            self.lock_cards[kind] = SimpleNamespace(box=box, dot=dot, name=name, sub=sub)
+            box = W.RoundBox(sec, fill=CARD, border=BORDER, radius=S(10), cursor="hand2")
+            box.grid(row=1, column=i, sticky="nsew", pady=(S(8), 0), padx=(0, gap // 2) if i == 0 else (gap // 2, 0))
+            tk.Canvas.configure(box, takefocus=1)
+            inner = box.body(padx=S(14), pady=S(12))
+            inner.columnconfigure(1, weight=1)
+            dot = tk.Label(inner, bd=0, bg=CARD, cursor="hand2")
+            dot.grid(row=0, column=0, rowspan=2, sticky="nw", padx=(0, S(10)), pady=(S(2), 0))
+            tk.Label(inner, text=title, font=f.body_bold, bg=CARD, fg=TEXT, anchor="w",
+                     cursor="hand2").grid(row=0, column=1, sticky="w")
+            tk.Label(inner, text=desc, font=f.small, bg=CARD, fg=MUTED, anchor="w", justify="left", bd=0, padx=0,
+                     wraplength=text_w, cursor="hand2").grid(row=1, column=1, sticky="w", pady=(S(2), 0))
+            card = SimpleNamespace(box=box, dot=dot, hover=False, focus=False)
+            W.bind_tree(box, "<Button-1>", lambda e, k=kind: self.set_lock_type(k))
+            W.bind_tree(box, "<Enter>", lambda e, c=card: self._lock_card_state(c, hover=True))
+            W.bind_tree(box, "<Leave>", lambda e, c=card: self._lock_card_state(c, hover=False))
+            box.bind("<FocusIn>", lambda e, c=card: self._lock_card_state(c, focus=True))
+            box.bind("<FocusOut>", lambda e, c=card: self._lock_card_state(c, focus=False))
+            box.bind("<space>", lambda e, k=kind: self.set_lock_type(k))
+            self.lock_cards[kind] = card
         return sec
 
+    def _lock_card_state(self, card, **states):
+        for name, value in states.items():
+            setattr(card, name, value)
+        self._paint_lock_cards()
+
     def _paint_lock_cards(self):
+        thin, thick = max(1, round(self.scale)), max(2, round(2 * self.scale))
         for kind, c in self.lock_cards.items():
             on = kind == self.lock_type
-            bg = ACCENT_SOFT if on else FIELD_BG
-            edge = ACCENT if on else BORDER
-            c.box.config(bg=bg, highlightbackground=edge, highlightcolor=edge)
-            c.dot.config(image=self._radio[(on, bg)], bg=bg)
-            c.name.config(bg=bg)
-            c.sub.config(bg=bg)
+            if on:
+                fill, border, bw = ACCENT_SOFT, ACCENT, thick
+            elif c.focus:
+                fill, border, bw = CARD, ACCENT_RING, thick
+            elif c.hover:
+                fill, border, bw = "#FBFBFE", BORDER_STRONG, thin
+            else:
+                fill, border, bw = CARD, BORDER, thin
+            c.box.set_style(fill=fill, border=border, border_width=bw)
+            c.dot.config(image=W.radio_image(self.root, self._radio_size, on))
 
-    def _password_field(self, parent, label, width):
-        S = self.px
+    def _password_field(self, parent, label, width, meter=False, match=False):
+        S, f = self.px, self.f
         frame = tk.Frame(parent, bg=CARD)
         frame.columnconfigure(0, weight=1)
         head = tk.Frame(frame, bg=CARD)
         head.grid(row=0, column=0, sticky="ew")
-        title = tk.Label(head, text=label, font=self.f.label, bg=CARD, fg=TEXT)
+        title = tk.Label(head, text=label, font=f.label, bg=CARD, fg=TEXT, bd=0, padx=0)
         title.pack(side="left")
-        side = tk.Label(head, text="", font=self.f.small_bold, bg=CARD, fg=MUTED)
+        side = tk.Frame(head, bg=CARD)
         side.pack(side="right")
-        # Tk treats a frame as focused while its child entry is, so highlightcolor is the focus border.
-        box = tk.Frame(frame, bg=FIELD_BG, highlightthickness=1, highlightbackground=BORDER,
-                       highlightcolor=ACCENT, cursor="xterm")
-        box.grid(row=1, column=0, sticky="ew", pady=(S(6), 0))
         var = tk.StringVar()
-        entry = tk.Entry(box, textvariable=var, show=BULLET, font=self.f.entry, relief="flat", bd=0,
-                         bg=FIELD_BG, fg=TEXT, insertbackground=TEXT, highlightthickness=0)
-        entry.pack(fill="x", padx=S(10), pady=S(7))
-        box.bind("<Button-1>", lambda e: entry.focus_set())
-        hint = tk.Label(frame, text="", font=self.f.small, bg=CARD, fg=MUTED, justify="left", wraplength=width)
-        hint.grid(row=2, column=0, sticky="w", pady=(S(4), 0))
+        box = W.InputBox(frame, var, font=f.entry, show=BULLET, width=width)
+        box.grid(row=1, column=0, sticky="ew", pady=(S(7), 0))
+        ok = box.add_icon("check", color=SUCCESS) if match else None
+        if ok:
+            box.set_icon(ok, shown=False)
+        eye = box.add_icon("eye", self._flip_show, tip="Show or hide what you type")
+        strength = self._strength_meter(frame) if meter else None
+        if strength:
+            strength.frame.grid(row=2, column=0, sticky="w", pady=(S(9), 0))
+            strength.frame.grid_remove()
+        hint = tk.Label(frame, text="", font=f.small, bg=CARD, fg=MUTED, justify="left", anchor="w", bd=0,
+                        padx=0, wraplength=width)
+        hint.grid(row=3, column=0, sticky="w", pady=(S(6), 0))
         hint.grid_remove()
-        return SimpleNamespace(frame=frame, var=var, entry=entry, side=side, hint=hint, title=title)
+        field = SimpleNamespace(frame=frame, var=var, entry=box.entry, box=box, side=side, hint=hint, title=title,
+                                eye=eye, ok=ok, meter=strength, error="", hint_kind="")
+        var.trace_add("write", lambda *_: self._clear_error(field))
+        return field
+
+    def _strength_meter(self, parent):
+        S, f = self.px, self.f
+        frame = tk.Frame(parent, bg=CARD)
+        bw, bh, gap = S(40), S(4), S(4)
+        canvas = tk.Canvas(frame, width=3 * bw + 2 * gap, height=bh, bg=CARD, highlightthickness=0, bd=0)
+        canvas.pack(side="left")
+        items = [canvas.create_image(i * (bw + gap), 0, anchor="nw") for i in range(3)]
+        label = tk.Label(frame, text="", font=f.small_bold, bg=CARD, fg=MUTED)
+        label.pack(side="left", padx=(S(10), 0))
+        return SimpleNamespace(frame=frame, canvas=canvas, items=items, label=label, size=(bw, bh))
+
+    def _build_output(self, parent, width):
+        S, f = self.px, self.f
+        sec = tk.Frame(parent, bg=CARD)
+        sec.columnconfigure(0, weight=1)
+        tk.Frame(sec, bg=BORDER, height=1).grid(row=0, column=0, sticky="ew")
+        tk.Label(sec, text="Save as", font=f.label, bg=CARD, fg=TEXT, bd=0, padx=0).grid(row=1, column=0, sticky="w",
+                                                                                        pady=(S(16), 0))
+        box = W.RoundBox(sec, fill=FIELD_BG, border=BORDER, radius=S(10), width=width)
+        box.grid(row=2, column=0, sticky="ew", pady=(S(8), 0))
+        inner = box.body(padx=S(12), pady=S(9))
+        inner.columnconfigure(1, weight=1)
+        self.out_icon = tk.Label(inner, bd=0, bg=FIELD_BG)
+        self.out_icon.grid(row=0, column=0, rowspan=2, padx=(0, S(10)))
+        self.out_name = tk.Label(inner, text="", font=f.body_bold, bg=FIELD_BG, fg=TEXT, anchor="w", bd=0, padx=0)
+        self.out_name.grid(row=0, column=1, sticky="w")
+        self.out_dir = tk.Label(inner, text="", font=f.small, bg=FIELD_BG, fg=MUTED, anchor="w", bd=0, padx=0)
+        self.out_dir.grid(row=1, column=1, sticky="w", pady=(S(1), 0))
+        self.change_btn = W.Button(inner, "Change", self.choose_output, kind="secondary", font=f.body,
+                                   padx=S(12), pady=S(4))
+        self.change_btn.grid(row=0, column=2, rowspan=2, padx=(S(10), 0))
+        self._out_text_w = width - 2 * S(12) - S(20) - S(10) - S(10) - self.change_btn.winfo_reqwidth()
+        self.replace_var = tk.BooleanVar(value=False)
+        self.replace_cb = W.Switch(sec, "Replace the original file instead", self.replace_var,
+                                   command=self.refresh_output, font=f.body)
+        self.replace_cb.grid(row=3, column=0, sticky="w", pady=(S(12), 0))
+        return sec
+
+    def _set_opts_plain(self, plain: bool):
+        """With only a note to show, the options card steps back: no card around it, just the note."""
+        if plain == self._opts_plain:
+            return
+        self._opts_plain = plain
+        self.opts.set_style(fill=BG if plain else CARD, border=None if plain else BORDER)
+        padx, pady = (0, 0) if plain else self._opts_pad
+        self.opts._body.pack_configure(padx=padx, pady=pady)
+        self.context.set_width(self.content_w if plain else self.inner_w)
+
+    def _space_rows(self):
+        """The options card's rows get their gaps only between rows that are shown."""
+        first = True
+        for widget, gap in self._rows:
+            if widget.winfo_manager():
+                widget.grid_configure(pady=(0 if first else gap, 0))
+                first = False
 
     # ---- dropping files --------------------------------------------------
 
-    def _file_box_widgets(self):
-        return self.fbox, self.namerow, self.file_name, self.file_detail
-
     def _drop_enter(self):
-        for w in self._file_box_widgets():
-            w.config(bg=ACCENT_SOFT)
-        self.fbox.config(highlightbackground=ACCENT)
-        self.file_detail.config(text="Release to open this PDF", fg=ACCENT)
+        self._dragging = True
+        self._paint_drop_zone()
+        self._paint_file_card()
 
     def _drop_leave(self):
-        for w in self._file_box_widgets():
-            w.config(bg=FIELD_BG)
-        self.fbox.config(highlightbackground=BORDER)
-        self.file_detail.config(text=self._detail, fg=MUTED)
+        self._dragging = False
+        self._paint_drop_zone()
+        self._paint_file_card()
+
+    def _set_drop_hover(self, hover: bool):
+        if hover != self._drop_hover:
+            self._drop_hover = hover
+            self._paint_drop_zone()
+
+    def _paint_drop_zone(self):
+        title, sub = self.DROP_TEXT[self.mode]
+        if not self.dnd:
+            title = "Choose a PDF to get started"
+        elif self._dragging:
+            title = "Release to open it"
+        active, hover = self._dragging, self._drop_hover and not self._dragging
+        fill = ACCENT_SOFT if active else "#FBFBFE" if hover else CARD
+        self.drop_zone.set_style(fill=fill, border=ACCENT if (active or hover) else BORDER_STRONG)
+        self.drop_title.config(text=title)
+        self.drop_sub.config(text=sub)
+        self.drop_icon.config(image=W.icon_tile(self.root, "download", self.px(52), ACCENT,
+                                                "#DDE1FF" if active else ACCENT_SOFT, radius=self.px(26)))
+
+    def _paint_file_card(self):
+        active = self._dragging and self.info is not None
+        self.file_card.set_style(fill=ACCENT_SOFT if active else CARD, border=ACCENT if active else BORDER)
+        self.file_detail.config(text="Release to open this file instead" if active else self._detail,
+                                fg=ACCENT if active else MUTED)
 
     def _on_drop(self, paths, _x=0, _y=0):
         if self._busy():
@@ -550,7 +637,7 @@ class App:
         if len(pdfs) > 1:
             self.set_status(f"Opened the first of the {len(pdfs)} files you dropped.", MUTED)
         if self.mode == "sign" and not self.info["needs_password"]:
-            self.open_editor()  # in Sign & fill, dropping a PDF goes straight to the editor
+            self.open_editor()  # in Sign & fill, a PDF goes straight to the editor
 
     # ---- state -----------------------------------------------------------
 
@@ -592,43 +679,44 @@ class App:
     def _apply_mode(self):
         mode = self.mode
         lock, sign = mode == "lock", mode == "sign"
-        for m, tab in self.segs.items():
-            active = m == mode
-            tab.config(bg=CARD if active else SEG_BG, fg=TEXT if active else MUTED)
-
+        self.tabs.select(mode)
         info = self.info
+        has_file = info is not None
         encrypted = bool(info and info["encrypted"])
         needs_pw = bool(info and info["needs_password"])
         src_vault = self._src_is_vault()
         to_vault = self._output_is_vault()
         word = "passphrase" if to_vault else "password"
-        show_current = (needs_pw or (mode == "unlock" and info is None)) and not (sign and src_vault)
+
+        # Until a file is chosen, the drop zone is all there is.
+        self._show(self.drop_zone, not has_file)
+        for w in (self.file_card, self.opts, self.action):
+            self._show(w, has_file)
+        self._paint_drop_zone()
+
+        show_current = needs_pw and not (sign and src_vault)
         self._show(self.current.frame, show_current)
         self.current.title.config(text="Vault passphrase" if src_vault else "Current password")
         for w in (self.lock_sec, self.new.frame, self.confirm.frame, self.note):
             self._show(w, lock)
         self.new.title.config(text=f"New {word}")
         self.confirm.title.config(text=f"Confirm new {word}")
-        self.note.config(text=vault_note() if to_vault else STANDARD_NOTE)
+        self.note.show(vault_note() if to_vault else STANDARD_NOTE)
         self._paint_lock_cards()
-        self._show(self.show_row, lock or show_current)
-        if lock:
-            self.suggest_link.pack(side="right")
-        else:
-            self.suggest_link.pack_forget()
-        for w in (self.divider, self.osec):
-            self._show(w, not sign)
+        nothing_to_do = mode == "unlock" and has_file and not encrypted
+        self._show(self.osec, not sign and not nothing_to_do)
         if not self._replace_allowed():
             self.replace_var.set(False)
         self._show(self.replace_cb, self._replace_allowed())
 
-        note = ""
+        note, kind, goto = "", "info", None
         if sign and src_vault:
-            note = "This is a PQC vault. Open it in Remove password first, then sign the PDF it saves."
+            note, kind = "This is a PQC vault. Unlock it first, then sign the PDF that comes out of it.", "note"
+            goto = ("unlock", "Unlock it", "unlock")
         elif sign and needs_pw:
             note = "This PDF is protected. Enter its password to open it; the signed copy keeps the same password."
         elif sign:
-            note = ("Drop your signature, initials, the date or any text onto the pages, then save a signed copy. "
+            note = ("Place your signature, initials, the date or any text on the pages, then save a signed copy. "
                     "The original isn't changed.")
         elif src_vault and lock:
             note = ("This is a PQC vault. Enter its passphrase, then choose the new lock. This is also how you "
@@ -640,28 +728,28 @@ class App:
         elif info and lock and encrypted:
             note = "This PDF has editing or printing restrictions but no open password. Locking replaces them."
         elif info and not lock and not encrypted:
-            note = "This PDF doesn't have a password, so there's nothing to remove."
+            note, kind = "This PDF doesn't have a password, so there's nothing to remove.", "note"
+            goto = ("lock", "Add a password", "lock")
         elif info and not lock and not needs_pw:
             note = "This PDF opens without a password. Unlocking removes its editing and printing restrictions."
-        self.context.config(text=note)
+        self._context_goto = goto[0] if goto else None
+        if goto:
+            self.context_btn.config(text=goto[1], icon=goto[2])
+        if note:
+            self.context.show(note, kind, actions=bool(goto))
         self._show(self.context, bool(note))
+        self._space_rows()
+        self._set_opts_plain(sign and not show_current)
 
         if sign:
-            label = "Open the signing editor"
+            label, icon_name = "Open in the signing editor", "pen"
         elif lock:
-            label = "Lock in a vault" if to_vault else "Lock PDF"
+            label, icon_name = ("Lock in a vault", "shield-check") if to_vault else ("Lock PDF", "lock")
         else:
-            label = "Open vault" if src_vault else "Unlock PDF"
-        self.action.config(text=label)
-        self.action.set_enabled(not self._busy() and not (mode == "unlock" and info is not None and not encrypted)
+            label, icon_name = ("Open vault", "unlock") if src_vault else ("Unlock PDF", "unlock")
+        self.action.config(text=label, icon=icon_name)
+        self.action.set_enabled(not self._busy() and not (mode == "unlock" and has_file and not encrypted)
                                 and not (sign and src_vault))
-
-    def _show_no_file(self):
-        self.file_name.config(text="No file chosen")
-        self.badge.pack_forget()
-        self._detail = ("Drop a PDF here, or click to choose one." if self.dnd
-                        else "Click to choose the PDF you want to work with.")
-        self.file_detail.config(text=self._detail)
 
     def load_file(self, path: str, keep_status: bool = False):
         path = os.path.abspath(path.strip().strip('"'))
@@ -671,18 +759,21 @@ class App:
             self.set_status(str(e), ERROR)
             return
         self.src, self.info, self.custom_dst = path, info, None
-        self.file_name.config(text=shorten(os.path.basename(path), 38))
 
         if info.get("vault"):
-            badge = ("PQC vault", "#DCFCE7", "#166534")
-        elif info["needs_password"]:
-            badge = ("Password protected", "#FEF3C7", "#92400E")
-        elif info["encrypted"]:
-            badge = ("Restrictions only", "#E0E7FF", "#3730A3")
+            badge, tile = ("PQC vault", "#166534", "#DCFCE7"), VAULT_TILE
         else:
-            badge = ("No password", "#E9ECF2", "#4B5563")
-        self.badge.config(text=badge[0], bg=badge[1], fg=badge[2])
-        self.badge.pack(side="left", padx=(self.px(8), 0))
+            tile = PDF_TILE
+            if info["needs_password"]:
+                badge = ("Password protected", "#92400E", "#FEF3C7")
+            elif info["encrypted"]:
+                badge = ("Restrictions only", "#3730A3", "#E0E7FF")
+            else:
+                badge = ("No password", "#4B5563", "#ECEEF2")
+        self.badge.show(*badge)
+        self.file_icon.config(image=W.icon_tile(self.root, tile[0], self.px(40), tile[1], tile[2]))
+        name_w = self._file_text_w - self.badge.winfo_reqwidth() - self.px(8)
+        self.file_name.config(text=W.fit_text(self.root, self.f.body_bold, os.path.basename(path), name_w))
 
         parts = []
         if info["pages"] is not None:
@@ -690,28 +781,29 @@ class App:
         parts.append(human_size(info["size"]))
         if info.get("vault"):
             parts.append("AES-256 + Argon2id")
-        self._detail = "  ·  ".join(parts) + "\n" + shorten(os.path.dirname(path), 46)
-        self.file_detail.config(text=self._detail, fg=MUTED)
+        facts = "  ·  ".join(parts) + "  ·  "
+        room = self._file_text_w - W.font_of(self.root, self.f.small).measure(facts)
+        self._detail = facts + W.fit_text(self.root, self.f.small, os.path.dirname(path), room)
+        self._paint_file_card()
 
         for field in (self.current, self.new, self.confirm):
             field.var.set("")
-        if self.mode != "sign":  # pick the useful one: protected PDFs and vaults open in Remove, others in Add
+            self._clear_error(field)
+        self._hint(self.new, "")
+        if self.mode != "sign":  # pick the useful one: protected PDFs and vaults open in Unlock, others in Lock
             self.mode = "unlock" if info["encrypted"] else "lock"
         self._apply_mode()
         self.refresh_output()
         if not keep_status:
             self.set_status("")
         for field in (self.current, self.new):
-            if field.frame.grid_info():
+            if field.frame.winfo_manager():
                 field.entry.focus_set()
                 break
 
     def refresh_output(self):
         if not self.src:
             self.dst = None
-            self.out_name.config(text="—")
-            self.out_dir.config(text="Choose a PDF first")
-            self.change_btn.set_enabled(False)
             return
         replace = self.replace_var.get() and self._replace_allowed()
         if replace:
@@ -722,48 +814,99 @@ class App:
             self.dst = suggest_output(self.src, "vault")
         else:
             self.dst = suggest_output(self.src, "lock" if self.mode == "sign" else self.mode)
-        self.out_name.config(text=shorten(os.path.basename(self.dst), 44))
-        where = shorten(os.path.dirname(self.dst), 52)
-        self.out_dir.config(text="Overwrites the original file" if replace else f"in {where}")
+        f, room = self.f, self._out_text_w
+        self.out_name.config(text=W.fit_text(self.root, f.body_bold, os.path.basename(self.dst), room))
+        if replace:
+            self.out_dir.config(text="Overwrites the original file", fg=WARN)
+        else:
+            self.out_dir.config(text=W.fit_text(self.root, f.small, f"in {os.path.dirname(self.dst)}", room),
+                                fg=MUTED)
         self.change_btn.set_enabled(not replace)
+        to_vault = self.dst.lower().endswith(VAULT_SUFFIX)
+        self.out_icon.config(image=W.icon(self.root, "shield-check" if to_vault else "file-text", self.px(20),
+                                          ACCENT if to_vault else MUTED))
 
     def set_status(self, text: str, color: str = MUTED, links: bool = False):
-        self.status.config(text=text, fg=color,
-                           wraplength=self.content_w - (self.px(170) if links else 0))
+        """Show a message under the button (green for done, red for a problem), or hide it."""
+        if not text:
+            self.banner.grid_remove()
+            return
+        kind = "success" if color == SUCCESS else "error" if color == ERROR else "info"
         if links:
             # A vault opens only in this app, so "Open" (which uses the PDF viewer) is left out for one.
-            for link in (self.show_link, self.open_link):
+            for link in (self.open_link, self.show_link):
                 link.pack_forget()
-            self.show_link.pack(side="right", padx=(self.px(12), 0))
             if not (self.last_output or "").lower().endswith(VAULT_SUFFIX):
-                self.open_link.pack(side="right", padx=(self.px(12), 0))
-            self.links.pack(side="right", anchor="n")
-        else:
-            self.links.pack_forget()
+                self.open_link.pack(side="left", padx=(0, self.px(4)))
+            self.show_link.pack(side="left")
+        self.banner.show(text, kind, actions=links)
+        self.banner.grid()
+
+    def _hint(self, field, text: str, color: str = MUTED, kind: str = ""):
+        field.hint.config(text=text, fg=color)
+        field.hint_kind = kind if text else ""
+        self._show(field.hint, bool(text))
+
+    def _field_error(self, field, message: str, select: bool = False):
+        """Show a problem under the field it's about, and put the cursor there."""
+        field.error = message
+        field.box.set_error(True)
+        self._hint(field, message, ERROR, "error")
+        field.entry.focus_set()
+        if select:
+            field.entry.select_range(0, "end")
+        self.set_status("")
+
+    def _clear_error(self, field):
+        if field.error:
+            field.error = ""
+            field.box.set_error(False)
+            self._hint(field, "")
+            if field is not self.current:
+                self._on_password_typed()
 
     def _on_password_typed(self, *_):
         new, confirm = self.new.var.get(), self.confirm.var.get()
         label, color = password_strength(new)
-        self.new.side.config(text=label, fg=color)
+        meter = self.new.meter
+        if new:
+            bw, bh = meter.size
+            lit = STRENGTH_LEVELS[label]
+            for i, item in enumerate(meter.items):
+                meter.canvas.itemconfigure(item, image=W.rounded_image(self.root, bw, bh, bh // 2,
+                                                                       color if i < lit else "#E3E6ED"))
+            meter.label.config(text=label, fg=color)
+        self._show(meter.frame, bool(new))
+        if self.new.hint_kind == "suggest" and new != self._suggested:
+            self._hint(self.new, "")  # the note about the suggestion goes once it's changed by hand
         words = "Passphrases" if self._output_is_vault() else "Passwords"
-        hint, color = "", MUTED
-        if confirm and confirm == new:
-            hint, color = f"{words} match", SUCCESS
-        elif confirm and not new.startswith(confirm):
-            hint, color = f"{words} don't match", ERROR
-        self.confirm.hint.config(text=hint, fg=color)
-        self._show(self.confirm.hint, bool(hint))
+        matches = bool(confirm) and confirm == new
+        self.confirm.box.set_icon(self.confirm.ok, shown=matches)
+        if not self.confirm.error:
+            if matches:
+                self._hint(self.confirm, f"{words} match", SUCCESS)
+            elif confirm and not new.startswith(confirm):
+                self._hint(self.confirm, f"{words} don't match", ERROR)
+            else:
+                self._hint(self.confirm, "")
+
+    def _flip_show(self):
+        self.show_var.set(not self.show_var.get())
+        self._toggle_show()
 
     def _toggle_show(self):
+        """Show or hide what's typed in the password boxes, as show_var says."""
         self._auto_shown = False
-        char = "" if self.show_var.get() else BULLET
+        shown = self.show_var.get()
         for field in (self.current, self.new, self.confirm):
-            field.entry.config(show=char)
+            field.entry.config(show="" if shown else BULLET)
+            field.box.set_icon(field.eye, name="eye-off" if shown else "eye")
 
     def suggest_passphrase(self):
         if self._busy():
             return
         phrase = passphrase.suggest()
+        self._suggested = phrase
         for field in (self.new, self.confirm):
             field.var.set(phrase)
         if not self.show_var.get():  # it has to be seen to be written down
@@ -772,8 +915,8 @@ class App:
             self._auto_shown = True
         self.new.entry.focus_set()
         self.new.entry.icursor("end")
-        self.set_status(f"That's {passphrase.DEFAULT_WORDS} random words. Write them down or save them in your "
-                        "password manager before you lock the file.", MUTED)
+        self._hint(self.new, f"That's {passphrase.DEFAULT_WORDS} random words. Write them down or save them in "
+                             "your password manager before you lock the file.", MUTED, "suggest")
 
     # ---- actions ---------------------------------------------------------
 
@@ -788,6 +931,8 @@ class App:
         )
         if path:
             self.load_file(path)
+            if self.mode == "sign" and self.src == os.path.abspath(path) and not self.info["needs_password"]:
+                self.open_editor()  # as when one is dropped
 
     def choose_output(self):
         if not self.src or self.replace_var.get() or self._busy():
@@ -819,18 +964,15 @@ class App:
         new = self.new.var.get()
 
         if self.info["needs_password"] and not current:
-            self.set_status("Enter the vault's passphrase." if src_vault else "Enter the PDF's current password.",
-                            ERROR)
-            self.current.entry.focus_set()
+            self._field_error(self.current, "Enter the vault's passphrase." if src_vault
+                              else "Enter the PDF's current password.")
             return
         if lock:
             if not new:
-                self.set_status(f"Enter a new {word}.", ERROR)
-                self.new.entry.focus_set()
+                self._field_error(self.new, f"Enter a new {word}.")
                 return
             if new != self.confirm.var.get():
-                self.set_status(f"The two new {word}s don't match.", ERROR)
-                self.confirm.entry.focus_set()
+                self._field_error(self.confirm, f"The two new {word}s don't match.")
                 return
         elif not self.info["encrypted"]:
             self.set_status("This PDF doesn't have a password, so there's nothing to remove.", ERROR)
@@ -891,6 +1033,7 @@ class App:
         if r.ok:
             for field in (self.current, self.new, self.confirm):
                 field.var.set("")
+            self._hint(self.new, "")
             if self._auto_shown:  # hide typing again, as it was before Suggest
                 self.show_var.set(False)
                 self._toggle_show()
@@ -906,23 +1049,22 @@ class App:
             self.set_status(message, SUCCESS, links=True)
         else:
             self._apply_mode()
-            self.set_status(r.value, ERROR)
             if "isn't right" in r.value:
-                self.current.entry.focus_set()
-                self.current.entry.select_range(0, "end")
+                self._field_error(self.current, r.value, select=True)
+            else:
+                self.set_status(r.value, ERROR)
 
     # ---- signing ---------------------------------------------------------
 
     def open_editor(self):
         if self._src_is_vault():
-            self.set_status("A vault can't be signed directly. Open it in Remove password first, then sign the PDF "
-                            "it saves.", ERROR)
+            self.set_status("A vault can't be signed directly. Unlock it first, then sign the PDF that comes out "
+                            "of it.", ERROR)
             return
         needs_pw = self.info["needs_password"]
         password = self.current.var.get() if needs_pw else ""
         if needs_pw and not password:
-            self.set_status("Enter the PDF's password to open it for signing.", ERROR)
-            self.current.entry.focus_set()
+            self._field_error(self.current, "Enter the PDF's password to open it for signing.")
             return
         try:
             import pdf_sign
@@ -935,10 +1077,10 @@ class App:
         try:
             doc, _ = pdf_sign.open_for_signing(self.src, password)
         except PdfLockError as e:
-            self.set_status(str(e), ERROR)
             if "password isn't right" in str(e):
-                self.current.entry.focus_set()
-                self.current.entry.select_range(0, "end")
+                self._field_error(self.current, str(e), select=True)
+            else:
+                self.set_status(str(e), ERROR)
             return
         editor = pdf_sign.SignEditor(self.root, self.src, password, doc, needs_password=needs_pw,
                                      on_protect=self.protect_file, on_close=self._editor_closed)
@@ -989,7 +1131,10 @@ def main():
         )
         root.destroy()
         return
-    App(root, sys.argv[1] if len(sys.argv) > 1 else None)
+    app = App(root, sys.argv[1] if len(sys.argv) > 1 else None)
+    if sys.platform == "darwin":
+        root.createcommand("::tk::mac::Quit", app.quit)  # Cmd+Q asks about unsaved changes too
+        root.createcommand("::tk::mac::OpenDocument", lambda *paths: paths and app.load_file(paths[0]))
     root.mainloop()
 
 

@@ -7,3 +7,9 @@ env/
 *.egg-info/
 .DS_Store
 Thumbs.db
+
+# Packaging (see docs/building.md)
+build/
+dist/
+packaging/.venv/
+packaging/icons/preview.png
