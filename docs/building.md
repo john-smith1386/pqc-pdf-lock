@@ -1,9 +1,71 @@
 # Building the apps
 
 PQC PDF Lock can be handed out as apps that run without Python: one for Windows, and one each for Macs with
-Apple Silicon and with Intel processors. They're built with [PyInstaller](https://pyinstaller.org) by the scripts
-in [`packaging/`](../packaging), either on your own computer or by GitHub Actions. Each build runs the tests, then
-starts the finished app to check that everything inside it works.
+Apple Silicon and with Intel processors. They're made with [PyInstaller](https://pyinstaller.org) by the scripts
+in [`packaging/`](../packaging). Each build runs the tests, then starts the finished app to check that everything
+inside it works.
+
+**You don't have to build the apps yourself.** Whenever a change to the app is pushed to GitHub, GitHub builds all
+three on its own Windows PCs and Macs, with the same scripts. You only download the results, so you don't need a
+Mac to get the Mac apps. Building on your own computer is for trying a change before you push it.
+
+## Get the apps from GitHub
+
+1. Sign in to GitHub and open
+   [Actions › Build apps](https://github.com/john-smith1386/pqc-pdf-lock/actions/workflows/build.yml).
+2. Click the newest run with a green tick. A yellow dot means it's still building, which takes a few minutes; a red
+   cross means a step failed, and the run's page shows which.
+3. Scroll down to **Artifacts** and click the file you want. It downloads as it is, ready to open:
+   - `PQC-PDF-Lock-dev-<commit>-Windows-x64.zip`: the Windows app
+   - `PQC-PDF-Lock-dev-<commit>-macOS-AppleSilicon.dmg`: the app for Macs with Apple Silicon (M1 or later)
+   - `PQC-PDF-Lock-dev-<commit>-macOS-Intel.dmg`: the app for Macs with an Intel processor
+   - `selftest-…`: each app's self-test report and a screenshot of its window
+4. Download it on the computer it's for (or copy it there), and open it as the README's
+   [Download](../README.md#download) section describes.
+
+The apps stay on the run's page for 90 days, and the self-test reports for 14. Downloading them needs a GitHub
+sign-in, so to give the apps to other people, [make a release](#make-a-release).
+
+To build again without pushing anything, for example once the downloads have expired: **Actions › Build apps ›
+Run workflow**.
+
+## Make a release
+
+A release puts the apps on the repository's
+[Releases page](https://github.com/john-smith1386/pqc-pdf-lock/releases), where anyone can download them without
+signing in. Go through [Check by hand before a release](#check-by-hand-before-a-release) first.
+
+1. In PowerShell, in the folder with your copy of the repository, tag the newest commit and push the tag:
+
+   ```powershell
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+
+2. GitHub builds the apps with version 1.0.0, which takes a few minutes, and makes a **draft** release with the
+   three files and `SHA256SUMS.txt`.
+3. On GitHub, open **Releases**, open the draft, check it, and click **Publish release**. Nothing is public until
+   you do.
+
+## How the GitHub build works
+
+[`.github/workflows/build.yml`](../.github/workflows/build.yml) builds the Windows app on `windows-latest`, the
+Apple Silicon app on `macos-15` and the Intel app on `macos-15-intel`, with the same scripts you'd run yourself.
+It runs:
+
+- on pushes to `main` that change the app, its tests or the packaging (not ones that only change documents), and on
+  pull requests;
+- on version tags like `v1.2.0`;
+- whenever you like: **Actions › Build apps › Run workflow**.
+
+GitHub plans to retire its Intel Mac machines in 2027. If the Intel job then waits for a machine that never comes,
+change `macos-15-intel` in the workflow to a label GitHub still offers (`macos-26-intel` is listed now), or drop
+the Intel build.
+
+## Build on your own computer
+
+Each script builds the app for the kind of computer it runs on: the Windows app on a Windows PC, the Mac app on a
+Mac. A Windows PC can't make the Mac app, which is what the GitHub build is for.
 
 | | You get | What's in it |
 |---|---|---|
@@ -15,7 +77,7 @@ unpacks itself to a temporary folder every time it starts, and antivirus program
 time. On a PC with Bitdefender the single exe took about 24 seconds to open; the folder opens in 1 to 2 seconds.
 So the release is the folder, zipped. If you still want one file, build with `-OneFile`.
 
-## Build the Windows app
+### On a Windows PC
 
 You need Windows 10 or 11 (64-bit), [Python 3.12](https://www.python.org/downloads/) (64-bit), and an internet
 connection the first time. In PowerShell, from the repository folder:
@@ -44,16 +106,24 @@ It takes about 3 minutes. It:
 
 `build\`, `dist\` and `packaging\.venv\` are ignored by git.
 
-## Build the Mac app
+### On a Mac
 
 A Mac builds the app for its own kind of processor: an Apple Silicon Mac makes the Apple Silicon app, an Intel
-Mac the Intel one. (GitHub Actions builds both, see below.) You need macOS 14 or newer and Python 3.12 from
-[python.org](https://www.python.org/downloads/macos/). Use the python.org installer rather than Homebrew's Python:
-it brings its own Tcl/Tk 8.6, which is what the app is tested with.
+Mac the Intel one. You need macOS 14 or newer.
 
-```bash
-bash packaging/build_macos.sh --version 1.0.0
-```
+1. Install Python 3.12 from [python.org](https://www.python.org/downloads/macos/). Use the python.org installer
+   rather than Homebrew's Python: it brings its own Tcl/Tk 8.6, which is what the app is tested with.
+2. Get the code: on the repository's GitHub page, click **Code › Download ZIP**, then double-click the ZIP to unzip
+   it. (With git: `git clone https://github.com/john-smith1386/pqc-pdf-lock.git`.)
+3. Open **Terminal** (in **Applications › Utilities**). Type `cd` and a space, drag the unzipped folder onto the
+   Terminal window, and press Return.
+4. Start the build. It takes a few minutes, longer the first time:
+
+   ```bash
+   bash packaging/build_macos.sh --version 1.0.0
+   ```
+
+5. The app is then in that folder, in `dist/PQC PDF Lock.dmg`.
 
 It does the same steps as the Windows script, and also checks the app's signature (PyInstaller signs it "ad hoc",
 without a developer certificate), checks which macOS version the bundled libraries need, and packs
@@ -74,34 +144,6 @@ The app is also set up to:
 
 These Mac settings haven't been tried on a Mac yet: check them with the list in
 [Check by hand before a release](#check-by-hand-before-a-release).
-
-## Build all three with GitHub Actions
-
-[`.github/workflows/build.yml`](../.github/workflows/build.yml) builds the Windows app on `windows-latest`, the
-Apple Silicon app on `macos-15` and the Intel app on `macos-15-intel`, with the same scripts. It runs:
-
-- on pushes to `main` that change the app, its tests or the packaging, and on pull requests;
-- on version tags like `v1.2.0`;
-- whenever you like: on GitHub, **Actions › Build apps › Run workflow**.
-
-Each run's page lists its downloads under **Artifacts**: `PQC-PDF-Lock-dev-<commit>-Windows-x64.zip`,
-`…-macOS-AppleSilicon.dmg` and `…-macOS-Intel.dmg`, plus each app's self-test report and a screenshot of its window
-(kept for 14 days). That's the way to get the Mac apps without a Mac.
-
-**Making a release.** Tag the commit and push the tag:
-
-```powershell
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-The workflow builds the apps with version 1.0.0 and makes a **draft** release with the three files and
-`SHA256SUMS.txt`. Nothing is public until you open the draft on the Releases page, check it, and click
-**Publish release**.
-
-GitHub plans to retire its Intel Mac machines in 2027. If the Intel job then waits for a machine that never comes,
-change `macos-15-intel` in the workflow to a label GitHub still offers (`macos-26-intel` is listed now), or drop
-the Intel build.
 
 ## The self-test
 
@@ -176,33 +218,61 @@ python packaging\make_icons.py --preview
 
 ## Signing
 
-The apps aren't signed yet, which is why Windows and macOS warn people the first time they open them. Signing
-needs these, none of which are set up:
+A code signature is a seal on an app that says who published it and that nobody has changed it since. Windows and
+macOS look for one when someone opens an app downloaded from the internet. These apps aren't signed yet, which is
+why both warn people the first time they open them; the README's [Download](../README.md#download) section shows
+how to open them anyway. Signing is optional: it changes nothing else about the apps, and it costs money every
+year.
 
-**macOS: a Developer ID, and notarization.**
+**Who can do it.** The signature names its owner, and that's the publisher people see, so it should be Novarima
+LLC. Apple and the companies that issue certificates check that whoever applies really represents the company, so
+only Novarima LLC's owner can get them. (Signing under your own name, as an individual, is also possible.) Once the
+owner has them and has added them to the repository's secrets on GitHub, the build can be changed to sign every app
+automatically. None of this is set up yet.
 
-1. Join the Apple Developer Program as Novarima LLC (US$99 a year; an organization needs a D-U-N-S number).
-2. Create a **Developer ID Application** certificate.
-3. In `packaging/pqc_pdf_lock.spec`, set `codesign_identity` to the certificate's name. PyInstaller then signs every
-   file with the hardened runtime that notarization requires. If the signed app fails to start, add an
-   entitlements file (`entitlements_file`).
-4. Send the signed `.dmg` to Apple to be notarized, and attach the result:
-   `xcrun notarytool submit "PQC PDF Lock.dmg" --keychain-profile <profile> --wait`, then
+### macOS: an Apple Developer ID, and notarization
+
+What the owner does:
+
+1. Join the [Apple Developer Program](https://developer.apple.com/programs/enroll/) as an organization (US$99 a
+   year). Apple asks for the company's D-U-N-S number, a free company ID from Dun & Bradstreet that can take
+   several business days to get. Joining as an individual is quicker, but shows your own name instead of the
+   company's.
+2. In the developer account, create a **Developer ID Application** certificate (the kind for apps handed out
+   outside the Mac App Store), and an App Store Connect API key for notarization.
+3. Add the certificate, its password and the API key to the repository's secrets on GitHub
+   (**Settings › Secrets and variables › Actions**).
+
+What then changes in the build:
+
+1. `codesign_identity` in `packaging/pqc_pdf_lock.spec` is set to the certificate's name. PyInstaller then signs
+   every file with the hardened runtime that notarization requires. If the signed app fails to start, it also needs
+   an entitlements file (`entitlements_file`).
+2. Each signed `.dmg` is sent to Apple to be checked ("notarized"), and Apple's approval is attached to it:
+   `xcrun notarytool submit "PQC PDF Lock.dmg" --key <key file> --key-id <id> --issuer <issuer> --wait`, then
    `xcrun stapler staple "PQC PDF Lock.dmg"`.
-5. For GitHub Actions: store the certificate and its password, and an App Store Connect API key for notarization,
-   as repository secrets, and import the certificate into a temporary keychain in the macOS job.
+3. The macOS jobs in the workflow load the certificate into a temporary keychain before building.
 
-**Windows: a code-signing certificate.**
+### Windows: a code-signing certificate
 
-1. Get a code-signing certificate for Novarima LLC from a certificate authority (DigiCert, Sectigo, SSL.com and
-   others; a few hundred dollars a year). Its private key has to be kept on a hardware token or in a cloud signing
-   service. Microsoft's own [Artifact Signing](https://azure.microsoft.com/pricing/details/artifact-signing/)
-   (formerly Trusted Signing) costs about US$10 a month; check whether Novarima qualifies.
-2. Sign `PQC PDF Lock.exe` (and ideally the `.dll` and `.pyd` files in `_internal`) with `signtool sign /fd SHA256
-   /tr <timestamp server> /td SHA256 …` after the self-test and before zipping.
-3. A signature shows Novarima LLC as the publisher. SmartScreen also weighs how many people have downloaded the
-   app, so a new certificate can still see warnings for a while. Smart App Control (on some new Windows 11 PCs)
-   blocks unsigned apps completely; signed ones can run.
+What the owner does:
+
+1. Either buy a code-signing certificate in Novarima LLC's name from a certificate authority (DigiCert, Sectigo,
+   SSL.com and others; a few hundred dollars a year), or use Microsoft's own
+   [Artifact Signing](https://azure.microsoft.com/pricing/details/artifact-signing/) (formerly Trusted Signing;
+   about US$10 a month; check whether Novarima qualifies). Either way, the company's details are checked first. A
+   bought certificate's private key has to be kept on a hardware token or in a cloud signing service, and only the
+   cloud kind works for signing on GitHub.
+2. Add what the GitHub build needs to reach the signing service to the repository's secrets, as the service
+   describes.
+
+What then changes in the build: after the self-test and before zipping, `PQC PDF Lock.exe` (and ideally the `.dll`
+and `.pyd` files in `_internal`) is signed, with `signtool sign /fd SHA256 /tr <timestamp server> /td SHA256 …` or
+the signing service's own GitHub action.
+
+Windows then shows Novarima LLC as the publisher. SmartScreen also weighs how many people have downloaded the app,
+so a new certificate can still see warnings for a while. Smart App Control (on some new Windows 11 PCs) blocks
+unsigned apps completely; signed ones can run.
 
 ## Files
 
@@ -214,7 +284,6 @@ needs these, none of which are set up:
 | `packaging/requirements-build.txt` | The exact library versions bundled into the apps. |
 | `packaging/selftest_hook.py` | The self-test inside the built app. |
 | `packaging/make_icons.py`, `packaging/icons/` | The app icon and the script that draws it. |
-| `packaging/README-download-section.md` | Text for a Download section in the README. |
 | `.github/workflows/build.yml` | Builds all three apps on GitHub, and drafts releases for version tags. |
 
 ## When something goes wrong

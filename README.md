@@ -11,9 +11,56 @@ A desktop app that protects PDFs with encryption that quantum computers aren't k
 
 Free for personal and non-commercial use; [commercial use needs a license](COMMERCIAL-LICENSE.md).
 
-## Install and run
+## Download
 
-Needs Python 3.9 or newer. Built and tested on Windows 11 with Python 3.12. macOS and Linux should work but haven't been tested.
+There are ready-to-run apps for Windows and Mac, which don't need Python. GitHub builds them from this code on its own Windows PCs and Macs, so there's nothing to build yourself, and you don't need a Mac to get the Mac app.
+
+| Your computer | Download |
+|---|---|
+| Windows 10 or 11 (64-bit) | `PQC-PDF-Lock-…-Windows-x64.zip` |
+| Mac with Apple Silicon (M1 or later) | `PQC-PDF-Lock-…-macOS-AppleSilicon.dmg` |
+| Mac with an Intel processor | `PQC-PDF-Lock-…-macOS-Intel.dmg` |
+
+The Mac apps need macOS 14 (Sonoma) or newer. To see which Mac you have, choose **Apple menu › About This Mac**: "Chip: Apple M…" means Apple Silicon, "Processor: … Intel" means Intel.
+
+**Where to get them.** Each released version is on the [Releases page](https://github.com/john-smith1386/pqc-pdf-lock/releases), where anyone can download it. Before the first release, or for changes newer than the latest one, take the files from GitHub's newest build instead:
+
+1. Sign in to GitHub and open [Actions › Build apps](https://github.com/john-smith1386/pqc-pdf-lock/actions/workflows/build.yml).
+2. Click the top run with a green tick.
+3. Scroll down to **Artifacts** and click the file for your computer. It downloads to your Downloads folder. Files from a build are named `PQC-PDF-Lock-dev-<commit>-…` and are kept for 90 days.
+4. Install it as described below for [Windows](#windows) or [Mac](#mac).
+
+How the apps are made, and how to publish a release: [docs/building.md](docs/building.md).
+
+The apps aren't [signed](docs/building.md#signing) yet, so the first time you open one, Windows or macOS warns that it doesn't recognize it. Here's how to open it anyway.
+
+### Windows
+
+1. Right-click the downloaded `.zip`, choose **Extract All**, then **Extract**.
+2. In the new folder, open **PQC PDF Lock** and double-click **PQC PDF Lock.exe**. Keep the exe in that folder: it needs the `_internal` folder next to it. For a desktop shortcut, right-click the exe and choose **Send to › Desktop (create shortcut)** (on Windows 11, choose **Show more options** first).
+3. If a blue box says **Windows protected your PC**, click **More info**, then **Run anyway**. Windows asks only the first time.
+
+If Smart App Control is on, Windows blocks apps that aren't signed and doesn't offer **Run anyway**. Until the app is signed, you can [run it from source](#run-from-source) instead.
+
+### Mac
+
+1. In your **Downloads** folder, double-click the `.dmg` file. A window opens with the PQC PDF Lock app and a shortcut to your Applications folder.
+2. Drag **PQC PDF Lock** onto the **Applications** folder in that window. Don't open the app from this window: copy it first. You can then close the window and delete the `.dmg`.
+3. Open your **Applications** folder and double-click **PQC PDF Lock**. macOS says it can't check the app for malware. Click **Done**, not Move to Trash.
+4. Choose **Apple menu › System Settings**, click **Privacy & Security**, and scroll down to the message that PQC PDF Lock was blocked. Click **Open Anyway** and confirm with your password or Touch ID (if another message asks, click **Open Anyway** there too). The button only shows for about an hour after macOS blocks the app, so if it isn't there, do step 3 again.
+5. The app opens. From now on it opens like any other app.
+
+On macOS 14 you can instead Control-click the app in Applications, choose **Open**, then **Open** again.
+
+The first time the app saves a copy next to a PDF in your Desktop, Documents or Downloads folder, macOS may ask whether PQC PDF Lock can access that folder. Click **Allow**: the app saves its copies next to the original.
+
+### Check your download
+
+Each release lists the SHA-256 checksum of every file in `SHA256SUMS.txt`. To compare yours, run `Get-FileHash <file>` in PowerShell on Windows, or `shasum -a 256 <file>` in Terminal on a Mac.
+
+## Run from source
+
+Needs Python 3.9 or newer. Built and tested on Windows 11 with Python 3.12, and the tests also pass on macOS in every GitHub build. Linux should work but hasn't been tested.
 
 ```
 git clone https://github.com/john-smith1386/pqc-pdf-lock.git
@@ -221,6 +268,8 @@ All three also run under `pytest`. They check password and vault round trips, th
 | `widgets.py` | The windows' look: rounded boxes and buttons, tabs, switches, text boxes and icons |
 | `pdf_common.py` | Shared colors, fonts, drag-and-drop and file helpers |
 | `docs/vault-format.md` | The vault file format, byte by byte |
+| `docs/building.md` | How the Windows and Mac apps are made, on GitHub or on your own computer |
+| `packaging/`, `.github/workflows/build.yml` | The scripts that build the apps, and the GitHub workflow that runs them |
 | `PQC PDF Lock.bat` | Windows launcher; installs requirements on first run |
 | `requirements.txt` | The Python libraries it uses |
 | `LICENSE`, `COMMERCIAL-LICENSE.md` | The license, and how to get a commercial license |
